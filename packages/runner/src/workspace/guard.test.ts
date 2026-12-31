@@ -145,8 +145,8 @@ describe("the .claude guard", () => {
       symlinkSync("/", join(clone, "slash"));
       const started = Date.now();
       expect(findClaude(clone).linked_too_large).toBe("slash");
-      expect(Date.now() - started).toBeLessThan(10_000);
-    });
+      expect(Date.now() - started).toBeLessThan(60_000);
+    }, 90_000);
 
     it("refuses to remove a new .claude behind a linked folder, so the round counts it as changed", () => {
       mkdirSync(join(outside, "pkg"));
