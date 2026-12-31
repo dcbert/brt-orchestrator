@@ -1,0 +1,115 @@
+# The orchestrator and one worker on this machine. From the repository root (docs/guides/quick-start.md):
+#   deploy/check-host.sh                      what this host is missing, with the command that fixes it
+#   docker compose run --rm --no-deps worker setup      git identity, Claude Code and GitHub logins, repos
+#   docker compose up -d --build
+#   docker compose logs orchestrator          the login token of the web UI, at the first start
+# Workers on other machines: deploy/docker-compose.runner.yml. Only the server: deploy/docker-compose.yml.
+# The project name is the one of deploy/docker-compose.yml, so this file keeps the database of that install.
+name: brt
+
+services:
+  # Runs before the server: gives its volumes to the user of the server. An older install has them with another owner.
+  volume-owner:
+    image: brt-orchestrator:local
+    # The image that the service orchestrator builds; there is nothing to download.
+    pull_policy: never
+    entrypoint: ["sh", "deploy/volume-owner.sh"]
+    user: "0:0"
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - orchestrator-data:/data
+      - worker-enrol:/enrol
+
+  orchestrator:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    image: brt-orchestrator:local
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      volume-owner:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    # Before the server starts, it enrols the worker below and puts its token in the volume they share.
+    # A machine that a person removed stays removed.
+    command:
+      - sh
+      - -c
+      - node packages/server/src/main.ts enrol-local local-worker /enrol/brt-runner.env && exec node packages/server/src/main.ts
+    environment:
+      # Messages then name the commands of this install.
+      BRT_COMPOSE: "1"
+      BRT_HOST: 0.0.0.0
+      BRT_PORT: "7400"
+      BRT_DB: /data/orchestrator.sqlite
+      BRT_ALLOWED_HOSTS: ${BRT_ALLOWED_HOSTS:-}
+      # The browser and the worker arrive over Docker networks, not loopback. The worker below needs this also
+      # behind a TLS proxy, so keep it, and keep BRT_PUBLISH on 127.0.0.1 (docs/guides/docker.md).
+      BRT_ALLOW_INSECURE_WS: "1"
+      # Behind a TLS proxy. Set both in .env next to this file.
+      BRT_TRUST_PROXY: ${BRT_TRUST_PROXY:-}
+      BRT_TRUST_PROXY_FROM: ${BRT_TRUST_PROXY_FROM:-}
+    ports:
+      - "${BRT_PUBLISH:-127.0.0.1:7400}:7400"
+    volumes:
+      - orchestrator-data:/data
+      - worker-enrol:/enrol
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:7400/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      # A migration of a large database can take longer than the retries. Failures in this time do not count.
+      start_period: 10m
+
+  worker:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.runner
+      args:
+        # More languages than Node and Python, such as go: set it in .env (docs/guides/docker.md, "Tools of your repos").
+        BRT_WORKER_TOOLS: ${BRT_WORKER_TOOLS:-}
+    image: brt-runner:local
+    restart: unless-stopped
+    depends_on:
+      orchestrator:
+        condition: service_healthy
+    # The host options of the sandbox. No added capabilities. See docs/guides/runner-image.md.
+    security_opt:
+      - seccomp:deploy/runner.seccomp.json
+      - systempaths=unconfined
+      - apparmor:brt-runner
+    environment:
+      BRT_COMPOSE: "1"
+      BRT_SERVER_URL: ws://orchestrator:7400
+      # Plain ws to the other container of this file, on the private network of the two.
+      BRT_ALLOW_INSECURE_WS: "1"
+      # Jira tickets: set it to jira in .env (docs/guides/gitlab-jira.md). Without a value here the worker gets
+      # it only when it is set.
+      BRT_TRACKER:
+      # Claude Code opens only the connections that it needs for the work: no telemetry, error reports or update
+      # checks. A value of your own in .env wins; an empty one switches them on (docs/reference/security.md, "What goes out").
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: ${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC-1}
+      # The same for the telemetry of gh.
+      GH_TELEMETRY: ${GH_TELEMETRY-0}
+    volumes:
+      # Home of the worker: its logins, its repos and the run folders.
+      - worker-home:/var/lib/brt
+      # The token. /run/secrets is hidden from the sandboxes of a run.
+      - type: volume
+        source: worker-enrol
+        target: /run/secrets
+        read_only: true
+        volume:
+          nocopy: true
+
+volumes:
+  orchestrator-data:
+  worker-home:
+  worker-enrol:

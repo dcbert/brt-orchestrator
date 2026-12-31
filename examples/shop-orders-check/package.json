@@ -1,0 +1,1 @@
+{ "name": "shop-orders-check", "private": true, "type": "module", "engines": { "node": ">=24" } }

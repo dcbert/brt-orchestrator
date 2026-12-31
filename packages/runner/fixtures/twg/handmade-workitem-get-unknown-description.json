@@ -1,0 +1,9 @@
+{
+  "ok": true,
+  "data": {
+    "key": "PROJ-126",
+    "summary": "A description in a shape brt does not read",
+    "url": "https://example.atlassian.net/browse/PROJ-126",
+    "fields": { "description": { "storage": { "value": "x" } }, "labels": [] }
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "priority": 0,
+  "id": "run-automatic",
+  "kind": "ticket",
+  "repo": "hello",
+  "machine_id": "m1",
+  "session_id": "s-impl",
+  "state": "delivered",
+  "labels": [],
+  "created_at": "2026-12-21T23:24:58.425Z",
+  "updated_at": "2026-12-21T23:30:59.317Z",
+  "ticket": {
+    "number": 10
+  },
+  "model": "claude-sonnet-5-6",
+  "started_at": "2026-12-21T23:25:03.257Z",
+  "limits": {
+    "max_cost_usd": 2
+  },
+  "usage": {
+    "input_tokens": 4511,
+    "output_tokens": 1207,
+    "cache_read_tokens": 126651,
+    "cache_creation_tokens": 52889,
+    "cost_usd_estimate": 0.2363128
+  },
+  "stage": "deliver",
+  "ticket_title": "Add a file hello.txt",
+  "change_type": "feat",
+  "branch": "feature/GH-10",
+  "fix_rounds": 0,
+  "gates_passed": true,
+  "forge": "github",
+  "pr_url": "https://github.com/acme/hello/pull/11",
+  "delivered_by": "auto",
+  "merge": {
+    "state": "merged",
+    "delivered_commit": "3ae0713104eeab913f6467de88551d6e4e55eedf",
+    "method": "merge",
+    "since": "2026-12-21T23:25:43.522Z",
+    "commit": "2a9404ef575e548610804d901e6d139ab73cca0e",
+    "at": "2026-12-21T23:30:59.317Z"
+  }
+}

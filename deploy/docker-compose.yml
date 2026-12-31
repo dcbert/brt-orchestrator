@@ -1,0 +1,73 @@
+# Orchestrator on its own machine. From the repository root:
+#   docker compose -f deploy/docker-compose.yml up --build -d
+# Enrol a worker (prints its token and the command to start its runner):
+#   docker compose -f deploy/docker-compose.yml exec orchestrator node packages/server/src/main.ts enrol worker-1 --labels gpu
+name: brt
+
+services:
+  # Runs before the server: gives its volumes to the user of the server. An older install has them with another owner.
+  volume-owner:
+    image: brt-orchestrator:local
+    # The image that the service orchestrator builds; there is nothing to download.
+    pull_policy: never
+    entrypoint: ["sh", "deploy/volume-owner.sh"]
+    user: "0:0"
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - orchestrator-data:/data
+
+  orchestrator:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: brt-orchestrator:local
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      volume-owner:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    environment:
+      BRT_HOST: 0.0.0.0
+      BRT_PORT: "7400"
+      BRT_DB: /data/orchestrator.sqlite
+      # Host names the browser may use besides localhost, comma separated. Needed when you publish on a VPN address.
+      BRT_ALLOWED_HOSTS: ${BRT_ALLOWED_HOSTS:-}
+      # Do not set BRT_RUNNER_TOKEN here: it lets any runner that knows it enrol itself. It is for a single dev machine.
+      # Login: at the first start the server prints the UI token once in its log (docker compose logs orchestrator).
+      # Lost it? Make a new one (this ends every login):
+      #   docker compose -f deploy/docker-compose.yml exec orchestrator node packages/server/src/main.ts ui-token
+      # BRT_UI_TOKEN: ${BRT_UI_TOKEN}        # set the UI token here instead; then only this token works
+      # BRT_METRICS_TOKEN: ${BRT_METRICS_TOKEN}  # lets a scraper read /metrics with Authorization: Bearer <token>
+      # The process binds 0.0.0.0, so a browser published on 127.0.0.1 of the host still arrives from the docker
+      # bridge, not from loopback. Without this the feed is refused. The start log says the opt-in is on.
+      # Behind a TLS proxy (docs/guides/team.md) set it to 0 in deploy/.env, so a direct plaintext client is refused.
+      BRT_ALLOW_INSECURE_WS: ${BRT_ALLOW_INSECURE_WS-1}
+      # Behind a TLS proxy that sets X-Forwarded-For and X-Forwarded-Proto. Set both in deploy/.env. With the second one the headers
+      # count only from these addresses or CIDR ranges. A proxy on the host usually reaches the container from the bridge
+      # gateway (docker network inspect), not from 127.0.0.1.
+      BRT_TRUST_PROXY: ${BRT_TRUST_PROXY:-}
+      BRT_TRUST_PROXY_FROM: ${BRT_TRUST_PROXY_FROM:-}
+    ports:
+      # By default only this machine can reach the server. The login protects the UI, but keep the port off networks
+      # you do not trust.
+      # For runners and browsers on a VPN, publish on the VPN address instead, for example
+      #   BRT_PUBLISH=100.64.0.5:7400 BRT_ALLOWED_HOSTS=orchestrator.tailnet.example docker compose ... up -d
+      # and list in BRT_ALLOWED_HOSTS the name (or address) you type in the browser. Never publish on 0.0.0.0 on a
+      # network you do not trust.
+      - "${BRT_PUBLISH:-127.0.0.1:7400}:7400"
+    volumes:
+      - orchestrator-data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:7400/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  orchestrator-data:

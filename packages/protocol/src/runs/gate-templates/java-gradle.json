@@ -1,0 +1,8 @@
+{
+  "setup": [
+    {
+      "cmd": "export GRADLE_USER_HOME=\"$HOME/.cache/gradle-home\" && mkdir -p \"$GRADLE_USER_HOME\" && printf 'allprojects { tasks.withType(Test).configureEach { ignoreFailures = true } }\\n' > \"$GRADLE_USER_HOME/brt-setup.gradle\" && ./gradlew --no-daemon --quiet --init-script \"$GRADLE_USER_HOME/brt-setup.gradle\" check"
+    }
+  ],
+  "gates": [{ "id": "check", "cmd": "export GRADLE_USER_HOME=\"$HOME/.cache/gradle-home\" && ./gradlew --no-daemon --offline cleanTest check", "timeout_ms": 1800000 }]
+}

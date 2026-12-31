@@ -1,0 +1,17 @@
+{
+  "id": 26956056,
+  "name": "Protect default branch",
+  "target": "branch",
+  "source_type": "Repository",
+  "source": "owner/public-repo",
+  "enforcement": "active",
+  "current_user_can_bypass": "always",
+  "rules": [
+    {
+      "type": "deletion"
+    },
+    {
+      "type": "non_fast_forward"
+    }
+  ]
+}

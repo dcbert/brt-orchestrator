@@ -1,0 +1,793 @@
+{
+ "run": {
+  "priority": 0,
+  "id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+  "kind": "ticket",
+  "repo": "shop-orders",
+  "machine_id": "local-worker",
+  "session_id": "00000000-0000-4000-8000-000000000000",
+  "state": "needs_attention",
+  "labels": [],
+  "created_at": "2026-12-28T16:20:19.146Z",
+  "updated_at": "2026-12-28T16:25:09.548Z",
+  "task": {
+   "title": "Retry failed payments automatically",
+   "text": "When a payment fails, the order stays in payment_failed until the customer writes to us and support runs pay-again by hand. A lot of them go through on the second try. The customer waits all that time, and after 7 days we cancel the order.\n\nPlease add a job that retries failed payments on its own, a few times, and then gives up. In the normal case support should have nothing to do.\n\nAdd tests, and update the docs and the runbook. Keep it small, I would like to ship it this week."
+  },
+  "model": "opus",
+  "started_at": "2026-12-28T16:20:19.299Z",
+  "waits_since": "2026-12-28T16:25:09.547Z",
+  "worked_ms": 290248,
+  "limits": {
+   "max_cost_usd": 2
+  },
+  "usage": {
+   "input_tokens": 6844,
+   "output_tokens": 26999,
+   "cache_read_tokens": 1093564,
+   "cache_creation_tokens": 138650,
+   "cost_usd_estimate": 1.8676802
+  },
+  "stage": "review",
+  "ticket_title": "Retry failed payments automatically",
+  "change_type": "feat",
+  "branch": "feature/retry-failed-payments-automatically-1538c5d7",
+  "fix_rounds": 0,
+  "gates_passed": true,
+  "attention_reason": "the reviewer still found 1 blocker(s) after 1 round(s) of fixes"
+ },
+ "stages": [
+  {
+   "stage": "prepare",
+   "wall_ms": 288
+  },
+  {
+   "stage": "baseline",
+   "wall_ms": 2260
+  },
+  {
+   "stage": "implement",
+   "wall_ms": 120250
+  },
+  {
+   "stage": "gates",
+   "wall_ms": 4229
+  },
+  {
+   "stage": "review",
+   "wall_ms": 126617
+  },
+  {
+   "stage": "fix",
+   "wall_ms": 36722
+  }
+ ],
+ "last_message": "I fixed the finding: after a support `pay-again`, the job never charges that order again. `npm test` passes, 41 of 41 tests.\n\n**Who is affected**\n- **Customers** who are asked to make a new order are no longer charged for the old order as well.\n- **Support** does not need a new step, because the protection is in the code. The runbook now says the job stops after `pay-again` and the old order is cancelled after 7 days by itself.\n\n**What changed**\n- **Database:** a new migration in `src/db.js` adds the column `payment_attempts.by_hand`. It is 0 by default, so existing rows stay as they are. It runs by itself at the next start.\n- **pay-again:** `bin/pay-again.js` now marks its attempt with `by_hand = 1`.\n- **The job:** `src/jobs/retry-payments.js` skips any order that has an attempt marked this way.\n- **Tests:** one new test, \"after a pay-again of support the job does not charge the order again\".\n- **Docs:** `docs/architecture.md` and `docs/runbook.md` describe the new rule.\n\n**Trade-off:** if support runs `pay-again` early, while the job still has retries left, the job stops too. The customer then loses the remaining automatic retries.\n\nI did not add a cancel command. With this fix the old order is no longer charged, so the double charge cannot happen without it. It could still be a follow-up if support wants to close old orders before the 7 days.",
+ "evidence": {
+  "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+  "gates_configured": true,
+  "rounds": [
+   {
+    "round": 1,
+    "results": [
+     {
+      "gate_id": "test",
+      "round": 1,
+      "required": true,
+      "status": "passed",
+      "exit_code": 0,
+      "duration_ms": 1998,
+      "output_tail": "\n> test\n> node --test \"test/*.test.js\"\n\n✔ the same key gives the first answer again and makes one payment (23.550357ms)\n✔ the answer that comes again can be a decline (11.759156ms)\n✔ a key is free again after 24 hours (4.744866ms)\n✔ a key with another request is refused (4.541005ms)\n✔ a key whose request still runs is refused (507.307484ms)\n✔ payments can be looked up by their reference (3.150599ms)\n✔ an order that is not paid after 7 days is cancelled (29.55934ms)\n✔ an order that is not paid after 6 days is not cancelled (22.630281ms)\n✔ a paid order is never cancelled (10.464511ms)\n✔ a job runs again only after its time (1.47014ms)\n✔ a job that fails does not stop the next one (1.359692ms)\n✔ a restart does not run a job early (1.339831ms)\n✔ an order with a good card is paid (38.130577ms)\n✔ a paid order sends one receipt (15.935979ms)\n✔ an order can be read again (8.297121ms)\n✔ an order that does not exist is a 404 (2.70929ms)\n✔ an order needs an e-mail (2.271761ms)\n✔ an order needs a positive amount (2.232437ms)\n✔ an order needs an amount in whole cents (1.766102ms)\n✔ an order needs a card (2.987143ms)\n✔ a body that is not JSON is a 400 (3.074344ms)\n✔ a declined card leaves the order in payment_failed and tells the customer (40.556285ms)\n✔ a provider that is not available leaves the order in payment_failed (9.517755ms)\n✔ an answer that takes too long is stored as a timeout (505.753625ms)\n✔ each attempt has its own key and is stored (6.139083ms)\n✔ a declined payment is tried again after an hour and the order becomes paid (37.953637ms)\n✔ retries stop after three, with one e-mail to the customer (21.263929ms)\n✔ a lost, stolen, expired or suspect card is not charged again (7.448857ms)\n✔ a provider that was not available is tried again (4.813696ms)\n✔ an internal error that took the money makes the order paid without a second charge (4.607033ms)\n✔ a payment that is still processing at the provider is not charged again (3.271139ms)\n✔ no retry when the provider cannot list the payments (4.977893ms)\n✔ a cancelled or paid order is not tried again (4.087608ms)\n✔ an event without a valid signature is refused (22.610189ms)\n✔ a late success makes a failed order paid (510.410056ms)\n✔ the same event twice sends one receipt (518.003886ms)\n✔ a success that the shop knows already changes nothing (13.88337ms)\n✔ a decline does not change a paid order (4.069187ms)\n✔ a payment for a cancelled order is written to the log (513.004916ms)\n✔ an event for an unknown order is accepted and ignored (15.794625ms)\nℹ tests 40\nℹ suites 0\nℹ pass 40\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 1786.358765\n"
+     }
+    ],
+    "verdicts": [
+     {
+      "gate_id": "test",
+      "required": true,
+      "verdict": "passed",
+      "new_failures": [],
+      "fixed": []
+     },
+     {
+      "gate_id": "brt:empty-diff",
+      "required": true,
+      "verdict": "passed",
+      "new_failures": [],
+      "fixed": []
+     },
+     {
+      "gate_id": "brt:diff-size",
+      "required": true,
+      "verdict": "passed",
+      "new_failures": [],
+      "fixed": []
+     },
+     {
+      "gate_id": "brt:diff-truncated",
+      "required": true,
+      "verdict": "passed",
+      "new_failures": [],
+      "fixed": []
+     }
+    ],
+    "passed": true,
+    "gates_hash": "85cc09b9087ffa9ebe2ed80c5bc408ce75e1478ec08b8e62188d7f0e5c6209c9"
+   },
+   {
+    "round": 2,
+    "results": [
+     {
+      "gate_id": "test",
+      "round": 2,
+      "required": true,
+      "status": "passed",
+      "exit_code": 0,
+      "duration_ms": 1891,
+      "output_tail": "\n> test\n> node --test \"test/*.test.js\"\n\n✔ the same key gives the first answer again and makes one payment (25.6384ms)\n✔ the answer that comes again can be a decline (18.246518ms)\n✔ a key is free again after 24 hours (9.439364ms)\n✔ a key with another request is refused (4.898332ms)\n✔ a key whose request still runs is refused (504.564486ms)\n✔ payments can be looked up by their reference (3.412758ms)\n✔ an order that is not paid after 7 days is cancelled (24.842796ms)\n✔ an order that is not paid after 6 days is not cancelled (19.482123ms)\n✔ a paid order is never cancelled (7.275403ms)\n✔ a job runs again only after its time (1.082731ms)\n✔ a job that fails does not stop the next one (1.122133ms)\n✔ a restart does not run a job early (1.158627ms)\n✔ an order with a good card is paid (23.095611ms)\n✔ a paid order sends one receipt (14.993216ms)\n✔ an order can be read again (12.324403ms)\n✔ an order that does not exist is a 404 (3.428807ms)\n✔ an order needs an e-mail (3.576421ms)\n✔ an order needs a positive amount (2.893912ms)\n✔ an order needs an amount in whole cents (2.164289ms)\n✔ an order needs a card (1.950747ms)\n✔ a body that is not JSON is a 400 (1.808725ms)\n✔ a declined card leaves the order in payment_failed and tells the customer (23.084391ms)\n✔ a provider that is not available leaves the order in payment_failed (16.52278ms)\n✔ an answer that takes too long is stored as a timeout (507.591704ms)\n✔ each attempt has its own key and is stored (17.476731ms)\n✔ a declined payment is tried again after an hour and the order becomes paid (22.721949ms)\n✔ retries stop after three, with one e-mail to the customer (11.90732ms)\n✔ a lost, stolen, expired or suspect card is not charged again (6.334541ms)\n✔ a provider that was not available is tried again (5.215894ms)\n✔ an internal error that took the money makes the order paid without a second charge (5.21806ms)\n✔ a payment that is still processing at the provider is not charged again (3.46583ms)\n✔ no retry when the provider cannot list the payments (2.700844ms)\n✔ after a pay-again of support the job does not charge the order again (3.306764ms)\n✔ a cancelled or paid order is not tried again (3.503083ms)\n✔ an event without a valid signature is refused (14.908666ms)\n✔ a late success makes a failed order paid (512.678182ms)\n✔ the same event twice sends one receipt (516.708172ms)\n✔ a success that the shop knows already changes nothing (10.376781ms)\n✔ a decline does not change a paid order (4.117743ms)\n✔ a payment for a cancelled order is written to the log (508.017941ms)\n✔ an event for an unknown order is accepted and ignored (9.209167ms)\nℹ tests 41\nℹ suites 0\nℹ pass 41\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 1730.999746\n"
+     }
+    ],
+    "verdicts": [
+     {
+      "gate_id": "test",
+      "required": true,
+      "verdict": "passed",
+      "new_failures": [],
+      "fixed": []
+     },
+     {
+      "gate_id": "brt:empty-diff",
+      "required": true,
+      "verdict": "passed",
+      "new_failures": [],
+      "fixed": []
+     },
+     {
+      "gate_id": "brt:diff-size",
+      "required": true,
+      "verdict": "passed",
+      "new_failures": [],
+      "fixed": []
+     },
+     {
+      "gate_id": "brt:diff-truncated",
+      "required": true,
+      "verdict": "passed",
+      "new_failures": [],
+      "fixed": []
+     }
+    ],
+    "passed": true,
+    "gates_hash": "85cc09b9087ffa9ebe2ed80c5bc408ce75e1478ec08b8e62188d7f0e5c6209c9"
+   }
+  ],
+  "gates_passed": true,
+  "changed_during_gates": [],
+  "fix_rounds": 0,
+  "report_problems": [],
+  "report_problem_details": [],
+  "policy_denials": [],
+  "tree": "0b54965b5aaa520c514e5691b83e7bf92df2e6e8",
+  "ticket": {
+   "repo": "shop-orders",
+   "title": "Retry failed payments automatically",
+   "body": "When a payment fails, the order stays in payment_failed until the customer writes to us and support runs pay-again by hand. A lot of them go through on the second try. The customer waits all that time, and after 7 days we cancel the order.\n\nPlease add a job that retries failed payments on its own, a few times, and then gives up. In the normal case support should have nothing to do.\n\nAdd tests, and update the docs and the runbook. Keep it small, I would like to ship it this week."
+  },
+  "agent_context": {
+   "items": []
+  },
+  "branch": "feature/retry-failed-payments-automatically-1538c5d7",
+  "base_date": "2026-12-28",
+  "base_sha": "7bb36c87c982dd79dfc05e97a99dadfee441c0d1",
+  "sandbox_rounds": [
+   {
+    "round": 0,
+    "home_ro": [],
+    "home_rw": [],
+    "network_off": false,
+    "gate_sandbox": true,
+    "gate_net": "proxy",
+    "gate_cache": "overlay"
+   },
+   {
+    "round": 1,
+    "home_ro": [],
+    "home_rw": [],
+    "network_off": false,
+    "gate_sandbox": true,
+    "gate_net": "proxy",
+    "gate_cache": "overlay"
+   },
+   {
+    "round": 2,
+    "home_ro": [],
+    "home_rw": [],
+    "network_off": false,
+    "gate_sandbox": true,
+    "gate_net": "proxy",
+    "gate_cache": "overlay"
+   }
+  ],
+  "baseline": {
+   "round": 0,
+   "results": [
+    {
+     "gate_id": "test",
+     "round": 0,
+     "required": true,
+     "status": "passed",
+     "exit_code": 0,
+     "duration_ms": 2212,
+     "output_tail": "\n> test\n> node --test \"test/*.test.js\"\n\n✔ the same key gives the first answer again and makes one payment (22.730646ms)\n✔ the answer that comes again can be a decline (21.832634ms)\n✔ a key is free again after 24 hours (3.403923ms)\n✔ a key with another request is refused (5.703585ms)\n✔ a key whose request still runs is refused (504.998874ms)\n✔ payments can be looked up by their reference (5.907589ms)\n✔ an order that is not paid after 7 days is cancelled (29.768478ms)\n✔ an order that is not paid after 6 days is not cancelled (8.065643ms)\n✔ a paid order is never cancelled (4.84621ms)\n✔ a job runs again only after its time (0.80073ms)\n✔ a job that fails does not stop the next one (0.842039ms)\n✔ a restart does not run a job early (1.047781ms)\n✔ an order with a good card is paid (20.082842ms)\n✔ a paid order sends one receipt (9.197215ms)\n✔ an order can be read again (6.736505ms)\n✔ an order that does not exist is a 404 (3.352787ms)\n✔ an order needs an e-mail (3.217531ms)\n✔ an order needs a positive amount (4.373912ms)\n✔ an order needs an amount in whole cents (1.707088ms)\n✔ an order needs a card (1.569725ms)\n✔ a body that is not JSON is a 400 (1.622203ms)\n✔ a declined card leaves the order in payment_failed and tells the customer (22.921259ms)\n✔ a provider that is not available leaves the order in payment_failed (15.713242ms)\n✔ an answer that takes too long is stored as a timeout (511.329503ms)\n✔ each attempt has its own key and is stored (11.342997ms)\n✔ an event without a valid signature is refused (17.064704ms)\n✔ a late success makes a failed order paid (527.716982ms)\n✔ the same event twice sends one receipt (514.322406ms)\n✔ a success that the shop knows already changes nothing (3.987511ms)\n✔ a decline does not change a paid order (3.661895ms)\n✔ a payment for a cancelled order is written to the log (509.980933ms)\n✔ an event for an unknown order is accepted and ignored (12.700153ms)\nℹ tests 32\nℹ suites 0\nℹ pass 32\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 1650.07218\n"
+    }
+   ],
+   "gates_hash": "85cc09b9087ffa9ebe2ed80c5bc408ce75e1478ec08b8e62188d7f0e5c6209c9"
+  },
+  "latest": {
+   "round": 2,
+   "results": [
+    {
+     "gate_id": "test",
+     "round": 2,
+     "required": true,
+     "status": "passed",
+     "exit_code": 0,
+     "duration_ms": 1891,
+     "output_tail": "\n> test\n> node --test \"test/*.test.js\"\n\n✔ the same key gives the first answer again and makes one payment (25.6384ms)\n✔ the answer that comes again can be a decline (18.246518ms)\n✔ a key is free again after 24 hours (9.439364ms)\n✔ a key with another request is refused (4.898332ms)\n✔ a key whose request still runs is refused (504.564486ms)\n✔ payments can be looked up by their reference (3.412758ms)\n✔ an order that is not paid after 7 days is cancelled (24.842796ms)\n✔ an order that is not paid after 6 days is not cancelled (19.482123ms)\n✔ a paid order is never cancelled (7.275403ms)\n✔ a job runs again only after its time (1.082731ms)\n✔ a job that fails does not stop the next one (1.122133ms)\n✔ a restart does not run a job early (1.158627ms)\n✔ an order with a good card is paid (23.095611ms)\n✔ a paid order sends one receipt (14.993216ms)\n✔ an order can be read again (12.324403ms)\n✔ an order that does not exist is a 404 (3.428807ms)\n✔ an order needs an e-mail (3.576421ms)\n✔ an order needs a positive amount (2.893912ms)\n✔ an order needs an amount in whole cents (2.164289ms)\n✔ an order needs a card (1.950747ms)\n✔ a body that is not JSON is a 400 (1.808725ms)\n✔ a declined card leaves the order in payment_failed and tells the customer (23.084391ms)\n✔ a provider that is not available leaves the order in payment_failed (16.52278ms)\n✔ an answer that takes too long is stored as a timeout (507.591704ms)\n✔ each attempt has its own key and is stored (17.476731ms)\n✔ a declined payment is tried again after an hour and the order becomes paid (22.721949ms)\n✔ retries stop after three, with one e-mail to the customer (11.90732ms)\n✔ a lost, stolen, expired or suspect card is not charged again (6.334541ms)\n✔ a provider that was not available is tried again (5.215894ms)\n✔ an internal error that took the money makes the order paid without a second charge (5.21806ms)\n✔ a payment that is still processing at the provider is not charged again (3.46583ms)\n✔ no retry when the provider cannot list the payments (2.700844ms)\n✔ after a pay-again of support the job does not charge the order again (3.306764ms)\n✔ a cancelled or paid order is not tried again (3.503083ms)\n✔ an event without a valid signature is refused (14.908666ms)\n✔ a late success makes a failed order paid (512.678182ms)\n✔ the same event twice sends one receipt (516.708172ms)\n✔ a success that the shop knows already changes nothing (10.376781ms)\n✔ a decline does not change a paid order (4.117743ms)\n✔ a payment for a cancelled order is written to the log (508.017941ms)\n✔ an event for an unknown order is accepted and ignored (9.209167ms)\nℹ tests 41\nℹ suites 0\nℹ pass 41\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 1730.999746\n"
+    }
+   ],
+   "verdicts": [
+    {
+     "gate_id": "test",
+     "required": true,
+     "verdict": "passed",
+     "new_failures": [],
+     "fixed": []
+    },
+    {
+     "gate_id": "brt:empty-diff",
+     "required": true,
+     "verdict": "passed",
+     "new_failures": [],
+     "fixed": []
+    },
+    {
+     "gate_id": "brt:diff-size",
+     "required": true,
+     "verdict": "passed",
+     "new_failures": [],
+     "fixed": []
+    },
+    {
+     "gate_id": "brt:diff-truncated",
+     "required": true,
+     "verdict": "passed",
+     "new_failures": [],
+     "fixed": []
+    }
+   ],
+   "passed": true,
+   "gates_hash": "85cc09b9087ffa9ebe2ed80c5bc408ce75e1478ec08b8e62188d7f0e5c6209c9"
+  },
+  "diff": {
+   "files": [
+    {
+     "path": "README.md",
+     "status": "modified",
+     "added": 2,
+     "removed": 1,
+     "binary": false
+    },
+    {
+     "path": "bin/pay-again.js",
+     "status": "modified",
+     "added": 1,
+     "removed": 1,
+     "binary": false
+    },
+    {
+     "path": "docs/architecture.md",
+     "status": "modified",
+     "added": 19,
+     "removed": 1,
+     "binary": false
+    },
+    {
+     "path": "docs/runbook.md",
+     "status": "modified",
+     "added": 18,
+     "removed": 1,
+     "binary": false
+    },
+    {
+     "path": "src/db.js",
+     "status": "modified",
+     "added": 1,
+     "removed": 0,
+     "binary": false
+    },
+    {
+     "path": "src/jobs/index.js",
+     "status": "modified",
+     "added": 5,
+     "removed": 1,
+     "binary": false
+    },
+    {
+     "path": "src/jobs/retry-payments.js",
+     "status": "added",
+     "added": 37,
+     "removed": 0,
+     "binary": false
+    },
+    {
+     "path": "src/orders.js",
+     "status": "modified",
+     "added": 2,
+     "removed": 2,
+     "binary": false
+    },
+    {
+     "path": "src/payments.js",
+     "status": "modified",
+     "added": 6,
+     "removed": 5,
+     "binary": false
+    },
+    {
+     "path": "src/provider-client.js",
+     "status": "modified",
+     "added": 11,
+     "removed": 0,
+     "binary": false
+    },
+    {
+     "path": "test/retry-payments.test.js",
+     "status": "added",
+     "added": 103,
+     "removed": 0,
+     "binary": false
+    }
+   ],
+   "added": 205,
+   "removed": 12,
+   "patch": "diff --git a/README.md b/README.md\nindex 37dbc66..361dcdb 100644\n--- a/README.md\n+++ b/README.md\n@@ -26,6 +26,7 @@ The card token says what the fake provider does:\n | `tok_insufficient_funds`, `tok_expired_card`, ... | The card is declined with this code |\n | `tok_slow` | The payment succeeds, but the answer comes too late for us |\n | `tok_unavailable` | The provider answers 503 |\n+| `tok_internal_error` | The payment succeeds, but the provider answers 500 |\n \n ## Test it\n \n@@ -43,7 +44,7 @@ The tests start the service and the fake provider in the same process and move t\n | `src/orders.js` | The states of an order |\n | `src/payments.js`, `src/provider-client.js` | Taking a payment |\n | `src/webhooks.js` | Results that the provider sends later |\n-| `src/worker.js`, `src/jobs/` | Work that runs by the clock |\n+| `src/worker.js`, `src/jobs/` | Work that runs by the clock: cancelling unpaid orders, retrying failed payments |\n | `fake-provider/` | The provider for tests and for your computer |\n \n ## Read more\ndiff --git a/bin/pay-again.js b/bin/pay-again.js\nindex 8970661..0336fc2 100644\n--- a/bin/pay-again.js\n+++ b/bin/pay-again.js\n@@ -10,5 +10,5 @@ if (order?.status !== \"payment_failed\") {\n   console.error(order ? `order ${order.id} is ${order.status}, not payment_failed` : \"no such order\");\n   process.exitCode = 1;\n } else {\n-  console.log(`order ${order.id} is now ${(await takePayment(ctx, order)).status}`);\n+  console.log(`order ${order.id} is now ${(await takePayment(ctx, order, { byHand: true })).status}`);\n }\ndiff --git a/docs/architecture.md b/docs/architecture.md\nindex 65a3120..c49e499 100644\n--- a/docs/architecture.md\n+++ b/docs/architecture.md\n@@ -41,7 +41,7 @@ We write e-mails into the table `emails`. The mail service, which is another pro\n | Template | When | What it says |\n |---|---|---|\n | `receipt` | The order becomes `paid` | Thank you, with the amount |\n-| `payment_failed` | A payment attempt fails | Your payment did not work. Please write to us, we keep your order for 7 days |\n+| `payment_failed` | The first failed attempt of the order, and each failed `pay-again` of support. Not the automatic retries | Your payment did not work. Please write to us, we keep your order for 7 days |\n | `order_cancelled` | The order is cancelled | We did not get your payment and cancelled the order |\n \n ## Jobs\n@@ -51,6 +51,24 @@ We write e-mails into the table `emails`. The mail service, which is another pro\n | Job | Every | What it does |\n |---|---|---|\n | `cancel-unpaid` | 60 minutes | Cancels orders that are not paid 7 days after they were made |\n+| `retry-payments` | 15 minutes | Tries the payment of `payment_failed` orders again, see below |\n+\n+## Automatic retries\n+\n+The job `retry-payments` (`src/jobs/retry-payments.js`) charges the card of a `payment_failed` order again, at most 3 times. It waits after the last attempt: 1 hour after the first attempt, 6 hours after the second, 24 hours after the third. After 4 attempts the job stops, and the order is cancelled after 7 days as before. After a `pay-again` of support (`payment_attempts.by_hand = 1`) the job never charges that order again, because support may have asked the customer for a new order.\n+\n+It tries again only after a reason that can change: an `error` outcome, an attempt without an outcome, or the declines `insufficient_funds`, `bank_unavailable` and `do_not_honor`. It never charges again a card that was `expired_card`, `lost_or_stolen`, `suspected_fraud` or an unknown decline code.\n+\n+Before each retry it asks the provider for the payments of the order (`GET /v1/payments?reference=`), because a timeout or an `internal_error` can have taken the money:\n+\n+| The provider has | The job |\n+|---|---|\n+| a `succeeded` payment | Marks the order `paid`. No new charge |\n+| a `processing` payment | Waits for the next run |\n+| no answer | Waits for the next run and writes `payment retry for order ... waits` in the log |\n+| only declines, or nothing | Makes a new attempt, with a new idempotency key |\n+\n+A failed retry sends no e-mail, so the customer gets one `payment_failed` e-mail and not four. When the last retry fails, the log says `payment retries for order ... ended without success`.\n \n ## The clock\n \ndiff --git a/docs/runbook.md b/docs/runbook.md\nindex d658720..5054176 100644\n--- a/docs/runbook.md\n+++ b/docs/runbook.md\n@@ -2,7 +2,14 @@\n \n ## A customer writes that the payment did not work\n \n-The order is in `payment_failed`.\n+The order is in `payment_failed`. The job `retry-payments` tries the payment again by itself, up to 3 times in about 31 hours (see [Architecture](architecture.md#automatic-retries)). Look at the attempts first:\n+\n+```sh\n+sqlite3 shop.sqlite \"SELECT started_at, outcome, code FROM payment_attempts WHERE order_id = <order> ORDER BY id\"\n+```\n+\n+- Fewer than 4 attempts, and the last code is not `expired_card`, `lost_or_stolen` or `suspected_fraud`: the job is not done yet. Tell the customer that we try again by ourselves. You can still use the steps below if they do not want to wait, but then the job stops for this order.\n+- Otherwise the job has stopped, and you continue here:\n \n 1. Open the dashboard of the provider and search for the number of the order.\n 2. The dashboard shows a successful payment: press **Send event again** there. The order becomes `paid`.\n@@ -14,6 +21,16 @@ The order is in `payment_failed`.\n \n 4. It fails again: ask the customer for another card. They have to make a new order.\n \n+After `pay-again` the job does not try this order again, so the old order is not charged when the customer pays the new one. The old order is cancelled after 7 days by itself.\n+\n+## \"payment retry for order ... waits\" in the log\n+\n+The job asked the provider for the payments of the order and got no answer. It does not charge without that answer, and tries again in 15 minutes. Many of these lines: look at the status page of the provider.\n+\n+## \"payment retries for order ... ended without success\" in the log\n+\n+The job has stopped for this order. Nothing to do until the customer writes to us. The order is cancelled after 7 days.\n+\n ## Many orders are in payment_failed\n \n ```sh\ndiff --git a/src/db.js b/src/db.js\nindex 7457b07..f33e112 100644\n--- a/src/db.js\n+++ b/src/db.js\n@@ -29,6 +29,7 @@ const migrations = [\n      sent_at TEXT\n    );\n    CREATE TABLE job_runs (name TEXT PRIMARY KEY, started_at TEXT NOT NULL);`,\n+  `ALTER TABLE payment_attempts ADD COLUMN by_hand INTEGER NOT NULL DEFAULT 0;`,\n ];\n \n export function openDatabase(file) {\ndiff --git a/src/jobs/index.js b/src/jobs/index.js\nindex 60b8259..b0cbbc2 100644\n--- a/src/jobs/index.js\n+++ b/src/jobs/index.js\n@@ -1,4 +1,8 @@\n import { cancelUnpaid } from \"./cancel-unpaid.js\";\n+import { retryPayments } from \"./retry-payments.js\";\n \n // The jobs of the service. `run` gets the context and may be async.\n-export const jobs = [{ name: \"cancel-unpaid\", everyMinutes: 60, run: cancelUnpaid }];\n+export const jobs = [\n+  { name: \"cancel-unpaid\", everyMinutes: 60, run: cancelUnpaid },\n+  { name: \"retry-payments\", everyMinutes: 15, run: retryPayments },\n+];\ndiff --git a/src/jobs/retry-payments.js b/src/jobs/retry-payments.js\nnew file mode 100644\nindex 0000000..15a0c8b\n--- /dev/null\n+++ b/src/jobs/retry-payments.js\n@@ -0,0 +1,37 @@\n+import { findOrder, markPaid } from \"../orders.js\";\n+import { takePayment } from \"../payments.js\";\n+\n+// Hours to wait after the last attempt, by the number of attempts so far. There is no retry after the last entry.\n+export const WAIT_HOURS = [1, 6, 24];\n+\n+// Declines that can go through later. A lost, stolen, expired or suspect card is never charged again.\n+const RETRY_DECLINES = new Set([\"insufficient_funds\", \"bank_unavailable\", \"do_not_honor\"]);\n+\n+const canRetry = (attempt) => attempt.outcome !== \"declined\" || RETRY_DECLINES.has(attempt.code);\n+\n+export async function retryPayments(ctx) {\n+  const orders = ctx.db.prepare(\"SELECT * FROM orders WHERE status = 'payment_failed' ORDER BY id\").all();\n+  for (const order of orders) {\n+    const attempts = ctx.db.prepare(\"SELECT * FROM payment_attempts WHERE order_id = ? ORDER BY id\").all(order.id);\n+    const last = attempts.at(-1);\n+    // After a pay-again support owns the order: the customer may be asked for another card and a new order.\n+    if (!last || attempts.length > WAIT_HOURS.length || !canRetry(last) || attempts.some((attempt) => attempt.by_hand)) continue;\n+    if (ctx.clock() - new Date(last.started_at) < WAIT_HOURS[attempts.length - 1] * 60 * 60_000) continue;\n+\n+    // An attempt without a clear answer can still have taken the money. Ask the provider before we charge again.\n+    const known = await ctx.provider.findPayments(String(order.id));\n+    if (known === null) {\n+      ctx.log(`payment retry for order ${order.id} waits: the provider gave no list of payments`);\n+      continue;\n+    }\n+    if (known.some((payment) => payment.status === \"succeeded\")) {\n+      markPaid(ctx, order);\n+      continue;\n+    }\n+    if (known.some((payment) => payment.status === \"processing\")) continue;\n+\n+    if ((await takePayment(ctx, findOrder(ctx, order.id), { tellCustomer: false })).status === \"paid\") continue;\n+    const attempt = ctx.db.prepare(\"SELECT * FROM payment_attempts WHERE order_id = ? ORDER BY id DESC\").get(order.id);\n+    if (attempts.length + 1 > WAIT_HOURS.length || !canRetry(attempt)) ctx.log(`payment retries for order ${order.id} ended without success`);\n+  }\n+}\ndiff --git a/src/orders.js b/src/orders.js\nindex 5177d16..97cfa28 100644\n--- a/src/orders.js\n+++ b/src/orders.js\n@@ -23,8 +23,8 @@ export function markPaid(ctx, order) {\n   else if (findOrder(ctx, order.id).status === \"cancelled\") ctx.log(`payment for the cancelled order ${order.id}`);\n }\n \n-export function markPaymentFailed(ctx, order) {\n-  if (move(ctx, order, [\"awaiting_payment\", \"payment_failed\"], \"payment_failed\")) queueEmail(ctx, order, \"payment_failed\");\n+export function markPaymentFailed(ctx, order, { tellCustomer = true } = {}) {\n+  if (move(ctx, order, [\"awaiting_payment\", \"payment_failed\"], \"payment_failed\") && tellCustomer) queueEmail(ctx, order, \"payment_failed\");\n }\n \n export function cancelOrder(ctx, order) {\ndiff --git a/src/payments.js b/src/payments.js\nindex ee7f9de..0329a0d 100644\n--- a/src/payments.js\n+++ b/src/payments.js\n@@ -1,12 +1,13 @@\n import { randomUUID } from \"node:crypto\";\n import { findOrder, markPaid, markPaymentFailed } from \"./orders.js\";\n \n-// Charges the card of the order once and stores the attempt.\n-export async function takePayment(ctx, order) {\n+// Charges the card of the order once and stores the attempt. With `tellCustomer: false` a failure queues no e-mail.\n+// `byHand` marks an attempt that support started.\n+export async function takePayment(ctx, order, { tellCustomer = true, byHand = false } = {}) {\n   const idempotencyKey = randomUUID();\n   const { lastInsertRowid: attemptId } = ctx.db\n-    .prepare(\"INSERT INTO payment_attempts (order_id, idempotency_key, started_at) VALUES (?, ?, ?)\")\n-    .run(order.id, idempotencyKey, ctx.clock().toISOString());\n+    .prepare(\"INSERT INTO payment_attempts (order_id, idempotency_key, started_at, by_hand) VALUES (?, ?, ?, ?)\")\n+    .run(order.id, idempotencyKey, ctx.clock().toISOString(), byHand ? 1 : 0);\n \n   const result = await ctx.provider.createPayment({\n     amountCents: order.amount_cents,\n@@ -19,6 +20,6 @@ export async function takePayment(ctx, order) {\n     .prepare(\"UPDATE payment_attempts SET outcome = ?, code = ?, provider_payment_id = ? WHERE id = ?\")\n     .run(result.outcome, result.code ?? null, result.paymentId ?? null, attemptId);\n   if (result.outcome === \"succeeded\") markPaid(ctx, order);\n-  else markPaymentFailed(ctx, order);\n+  else markPaymentFailed(ctx, order, { tellCustomer });\n   return findOrder(ctx, order.id);\n }\ndiff --git a/src/provider-client.js b/src/provider-client.js\nindex aeb10d6..5529587 100644\n--- a/src/provider-client.js\n+++ b/src/provider-client.js\n@@ -19,5 +19,16 @@ export function createProviderClient({ url, timeoutMs }) {\n       if (status === 402) return { outcome: \"declined\", code: body.code, paymentId: body.id };\n       return { outcome: \"error\", code: body.code ?? `http_${status}` };\n     },\n+\n+    // The payments that the provider knows for this reference, or null when it gives no list.\n+    async findPayments(reference) {\n+      try {\n+        const response = await fetch(`${url}/v1/payments?reference=${encodeURIComponent(reference)}`, { signal: AbortSignal.timeout(timeoutMs) });\n+        if (response.status !== 200) return null;\n+        return (await response.json()).payments;\n+      } catch {\n+        return null;\n+      }\n+    },\n   };\n }\ndiff --git a/test/retry-payments.test.js b/test/retry-payments.test.js\nnew file mode 100644\nindex 0000000..01e2f07\n--- /dev/null\n+++ b/test/retry-payments.test.js\n@@ -0,0 +1,103 @@\n+import assert from \"node:assert/strict\";\n+import { test } from \"node:test\";\n+import { retryPayments } from \"../src/jobs/retry-payments.js\";\n+import { findOrder } from \"../src/orders.js\";\n+import { takePayment } from \"../src/payments.js\";\n+import { startShop } from \"./support/shop.js\";\n+\n+test(\"a declined payment is tried again after an hour and the order becomes paid\", async (t) => {\n+  const shop = await startShop(t);\n+  const { id } = await shop.order(\"tok_insufficient_funds\");\n+  shop.pass({ minutes: 59 });\n+  await retryPayments(shop.ctx);\n+  assert.equal(shop.attempts().length, 1);\n+  shop.pass({ minutes: 1 });\n+  shop.provider.willDo(\"ok\");\n+  await retryPayments(shop.ctx);\n+  assert.equal(await shop.status(id), \"paid\");\n+  assert.equal(shop.attempts().length, 2);\n+  assert.deepEqual(shop.emails(), [\"payment_failed\", \"receipt\"]);\n+});\n+\n+test(\"retries stop after three, with one e-mail to the customer\", async (t) => {\n+  const shop = await startShop(t);\n+  const { id } = await shop.order(\"tok_insufficient_funds\");\n+  for (const hours of [1, 6, 24, 24, 48]) {\n+    shop.pass({ hours });\n+    await retryPayments(shop.ctx);\n+  }\n+  assert.equal(await shop.status(id), \"payment_failed\");\n+  assert.equal(shop.attempts().length, 4);\n+  assert.deepEqual(shop.emails(), [\"payment_failed\"]);\n+  assert.equal(shop.logs.filter((line) => line.includes(`retries for order ${id} ended`)).length, 1);\n+});\n+\n+test(\"a lost, stolen, expired or suspect card is not charged again\", async (t) => {\n+  const shop = await startShop(t);\n+  for (const card of [\"tok_lost_or_stolen\", \"tok_expired_card\", \"tok_suspected_fraud\"]) await shop.order(card);\n+  shop.pass({ days: 2 });\n+  await retryPayments(shop.ctx);\n+  assert.equal(shop.attempts().length, 3);\n+});\n+\n+test(\"a provider that was not available is tried again\", async (t) => {\n+  const shop = await startShop(t);\n+  const { id } = await shop.order(\"tok_unavailable\");\n+  shop.pass({ hours: 1 });\n+  shop.provider.willDo(\"ok\");\n+  await retryPayments(shop.ctx);\n+  assert.equal(await shop.status(id), \"paid\");\n+});\n+\n+test(\"an internal error that took the money makes the order paid without a second charge\", async (t) => {\n+  const shop = await startShop(t);\n+  const { id } = await shop.order(\"tok_internal_error\");\n+  assert.equal(shop.attempts()[0].code, \"internal_error\");\n+  shop.pass({ hours: 1 });\n+  await retryPayments(shop.ctx);\n+  assert.equal(await shop.status(id), \"paid\");\n+  assert.equal(shop.provider.payments.length, 1);\n+  assert.equal(shop.attempts().length, 1);\n+});\n+\n+test(\"a payment that is still processing at the provider is not charged again\", async (t) => {\n+  const shop = await startShop(t);\n+  const { id } = await shop.order(\"tok_insufficient_funds\");\n+  shop.provider.payments[0].status = \"processing\";\n+  shop.pass({ hours: 1 });\n+  await retryPayments(shop.ctx);\n+  assert.equal(await shop.status(id), \"payment_failed\");\n+  assert.equal(shop.provider.payments.length, 1);\n+});\n+\n+test(\"no retry when the provider cannot list the payments\", async (t) => {\n+  const shop = await startShop(t);\n+  await shop.order(\"tok_insufficient_funds\");\n+  shop.ctx.provider.findPayments = async () => null;\n+  shop.pass({ hours: 1 });\n+  await retryPayments(shop.ctx);\n+  assert.equal(shop.attempts().length, 1);\n+  assert.match(shop.logs.at(-1), /waits/);\n+});\n+\n+test(\"after a pay-again of support the job does not charge the order again\", async (t) => {\n+  const shop = await startShop(t);\n+  const { id } = await shop.order(\"tok_insufficient_funds\");\n+  shop.pass({ hours: 2 });\n+  shop.provider.willDo(\"insufficient_funds\");\n+  await takePayment(shop.ctx, findOrder(shop.ctx, id), { byHand: true });\n+  shop.pass({ days: 2 });\n+  await retryPayments(shop.ctx);\n+  assert.equal(shop.attempts().length, 2);\n+  assert.equal(await shop.status(id), \"payment_failed\");\n+});\n+\n+test(\"a cancelled or paid order is not tried again\", async (t) => {\n+  const shop = await startShop(t);\n+  const failed = await shop.order(\"tok_insufficient_funds\");\n+  await shop.order(\"tok_ok\");\n+  shop.ctx.db.prepare(\"UPDATE orders SET status = 'cancelled' WHERE id = ?\").run(failed.id);\n+  shop.pass({ days: 2 });\n+  await retryPayments(shop.ctx);\n+  assert.equal(shop.attempts().length, 2);\n+});\n",
+   "truncated": false
+  },
+  "report": {
+   "summary": "Fixed the blocking finding: the retry job no longer charges an order after support ran pay-again on it. A new migration adds payment_attempts.by_hand, pay-again sets it, and the job skips any order that has such an attempt. So when support asks the customer for a new order, the old card is not charged again for the old order, and the old order is cancelled after 7 days as before. Added a test and updated the architecture doc and the runbook.",
+   "commit_subject": "retry failed payments automatically with a background job",
+   "open_decisions": [
+    "Retry schedule: at most 3 automatic retries, 1 h, 6 h and 24 h after the previous attempt (about 31 hours in all), with the job running every 15 minutes.",
+    "Which failures are retried: provider errors and the declines insufficient_funds, bank_unavailable and do_not_honor. expired_card, lost_or_stolen, suspected_fraud and unknown decline codes are never retried.",
+    "A failed automatic retry sends no e-mail. The customer keeps the single payment_failed e-mail that says 'please write to us'. I did not change its text or add a template, because the mail service is another project.",
+    "A support pay-again still sends a payment_failed e-mail when it fails.",
+    "When the provider's list of payments shows a successful payment, the job marks the order paid without waiting for the webhook. When the provider does not answer the lookup, the job does not charge and waits for its next run.",
+    "To fix the double-charge finding, the job stops for good after a support pay-again (new column payment_attempts.by_hand). I did not add a cancel command, so the old order stays payment_failed until the 7-day cancel. An early pay-again also ends the remaining automatic retries."
+   ],
+   "headline": "Orders whose payment failed are now charged again by themselves, up to three times, and an order that support has taken over with pay-again is never charged by the job.",
+   "open_decisions_short": [
+    "At most 3 retries, after 1 h, 6 h and 24 h.",
+    "Only errors and three soft decline codes are retried.",
+    "Retries send no e-mail; the e-mail text is unchanged.",
+    "Support pay-again still e-mails on failure.",
+    "A success seen at the provider marks the order paid; no answer means no charge.",
+    "The job stops after a pay-again; no cancel command was added."
+   ],
+   "how_to_try": [
+    "Run `npm test`. Expected: all 41 tests pass, among them 'after a pay-again of support the job does not charge the order again'.",
+    "Run `npm run fake-provider` and, in a second terminal, `npm start`. Create an order with card token tok_insufficient_funds: curl -d '{\"email\":\"kim@example.com\",\"amount_cents\":2450,\"card_token\":\"tok_insufficient_funds\"}' http://127.0.0.1:3000/orders. Expected: status payment_failed.",
+    "Stop the service and run `npm run pay-again -- <order>`, then `sqlite3 shop.sqlite \"SELECT by_hand FROM payment_attempts WHERE order_id = <order>\"`. Expected: the last row shows 1, so the job will not try this order again."
+   ]
+  },
+  "decisions": [
+   {
+    "report": 2,
+    "entry": 0,
+    "decision": "Retry schedule: at most 3 automatic retries, 1 h, 6 h and 24 h after the previous attempt (about 31 hours in all), with the job running every 15 minutes.",
+    "open": true
+   },
+   {
+    "report": 2,
+    "entry": 1,
+    "decision": "Which failures are retried: provider errors and the declines insufficient_funds, bank_unavailable and do_not_honor. expired_card, lost_or_stolen, suspected_fraud and unknown decline codes are never retried.",
+    "open": true
+   },
+   {
+    "report": 2,
+    "entry": 2,
+    "decision": "A failed automatic retry sends no e-mail. The customer keeps the single payment_failed e-mail that says 'please write to us'. I did not change its text or add a template, because the mail service is another project.",
+    "open": true
+   },
+   {
+    "report": 2,
+    "entry": 3,
+    "decision": "A support pay-again still sends a payment_failed e-mail when it fails.",
+    "open": true
+   },
+   {
+    "report": 2,
+    "entry": 4,
+    "decision": "When the provider's list of payments shows a successful payment, the job marks the order paid without waiting for the webhook. When the provider does not answer the lookup, the job does not charge and waits for its next run.",
+    "open": true
+   },
+   {
+    "report": 2,
+    "entry": 5,
+    "decision": "To fix the double-charge finding, the job stops for good after a support pay-again (new column payment_attempts.by_hand). I did not add a cancel command, so the old order stays payment_failed until the 7-day cancel. An early pay-again also ends the remaining automatic retries.",
+    "open": true
+   }
+  ],
+  "review": {
+   "summary": "The job does what the issue asks: few retries, then it gives up, it asks the provider before a new charge, and it sends one e-mail. But the migration marks every old attempt as automatic, so on the first run after deploy the job can charge old orders that support already handed over to a new order.",
+   "findings": [
+    {
+     "severity": "blocker",
+     "title": "Old pay-again attempts are not marked by_hand, so the first run can charge orders that were replaced",
+     "detail": "The migration adds by_hand with DEFAULT 0, so every attempt made before the deploy reads as automatic, including old pay-again runs. Under the old runbook, support asks the customer for a new order after a failed pay-again. On its first run, the job picks up every payment_failed order from the last 7 days that has fewer than 4 attempts and a code that can be retried, and charges it again. The customer may already have paid for the replacement order. This also breaks the runbook promise that the old order is not charged. Possible fixes: in the migration, mark attempts after the first as by_hand, or retry only orders whose first attempt is after the deploy.",
+     "file": "src/db.js",
+     "line": 32
+    },
+    {
+     "severity": "minor",
+     "title": "Order status and attempts are not read again after the provider lookup, before the charge",
+     "detail": "The attempts and the by_hand check are read before the call to findPayments, which can take up to the timeout. The code re-reads the order with findOrder but does not check its status again before takePayment. A pay-again run or a payment.succeeded webhook in another process during that wait can lead to a charge on an order that is already paid. The window is narrow (inferred, not reproduced).",
+     "file": "src/jobs/retry-payments.js",
+     "line": 33
+    },
+    {
+     "severity": "minor",
+     "title": "Runbook query does not show by_hand",
+     "detail": "The first bullet tells support that the job is not done when there are fewer than 4 attempts and the code can be retried. But the job also stops after any pay-again. The query selects only started_at, outcome and code, so support cannot see that and may tell the customer that we try again when we do not.",
+     "file": "docs/runbook.md",
+     "line": 8
+    }
+   ]
+  },
+  "blockers_sent_to_fix": [
+   {
+    "fix": 1,
+    "review": 1,
+    "blockers": [
+     {
+      "severity": "blocker",
+      "title": "Job keeps charging an order the customer was told to replace",
+      "detail": "Runbook step 4 still says that after a failed pay-again the customer must make a new order. The job counts pay-again as one attempt and keeps retrying the old payment_failed order (up to 4 attempts) with the same card. If the old card later has funds (insufficient_funds, do_not_honor), the customer pays for the new order and for the old one. Support has no cancel command (package.json scripts) and the runbook does not say to stop or cancel the old order. Fix: cancel or mark the old order when support asks for a new order, or stop job retries after a manual pay-again, and update the runbook.",
+      "file": "docs/runbook.md",
+      "line": 24
+     }
+    ],
+    "later_reviews": [
+     {
+      "review": 2,
+      "blockers": 1
+     }
+    ],
+    "same_tree": false
+   }
+  ],
+  "usage": {
+   "input_tokens": 6844,
+   "output_tokens": 26999,
+   "cache_read_tokens": 1093564,
+   "cache_creation_tokens": 138650,
+   "cost_usd_estimate": 1.8676802
+  },
+  "commit_title": "feat: retry failed payments automatically with a background job",
+  "commit_type": {
+   "type": "feat",
+   "from": "default"
+  }
+ },
+ "stage_events": [
+  {
+   "cursor": 3,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": null,
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 2,
+    "ts": "2026-12-28T16:20:19.181Z",
+    "event": {
+     "type": "stage.started",
+     "stage": "prepare"
+    }
+   }
+  },
+  {
+   "cursor": 7,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": null,
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 4,
+    "ts": "2026-12-28T16:20:19.469Z",
+    "event": {
+     "type": "stage.ended",
+     "stage": "prepare",
+     "outcome": "passed"
+    }
+   }
+  },
+  {
+   "cursor": 8,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": null,
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 5,
+    "ts": "2026-12-28T16:20:19.469Z",
+    "event": {
+     "type": "stage.started",
+     "stage": "baseline",
+     "round": 0
+    }
+   }
+  },
+  {
+   "cursor": 12,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": null,
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 6,
+    "ts": "2026-12-28T16:20:21.729Z",
+    "event": {
+     "type": "stage.ended",
+     "stage": "baseline",
+     "outcome": "passed",
+     "round": 0
+    }
+   }
+  },
+  {
+   "cursor": 13,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": null,
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 7,
+    "ts": "2026-12-28T16:20:21.729Z",
+    "event": {
+     "type": "stage.started",
+     "stage": "implement",
+     "round": 1
+    }
+   }
+  },
+  {
+   "cursor": 57,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": "00000000-0000-4000-8000-000000000000",
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 11,
+    "ts": "2026-12-28T16:22:21.979Z",
+    "event": {
+     "type": "stage.ended",
+     "stage": "implement",
+     "outcome": "passed",
+     "round": 1
+    }
+   }
+  },
+  {
+   "cursor": 58,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": "00000000-0000-4000-8000-000000000000",
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 12,
+    "ts": "2026-12-28T16:22:21.979Z",
+    "event": {
+     "type": "stage.started",
+     "stage": "gates",
+     "round": 1
+    }
+   }
+  },
+  {
+   "cursor": 64,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": "00000000-0000-4000-8000-000000000000",
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 14,
+    "ts": "2026-12-28T16:22:24.147Z",
+    "event": {
+     "type": "stage.ended",
+     "stage": "gates",
+     "outcome": "passed",
+     "round": 1
+    }
+   }
+  },
+  {
+   "cursor": 65,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": "00000000-0000-4000-8000-000000000000",
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 15,
+    "ts": "2026-12-28T16:22:24.147Z",
+    "event": {
+     "type": "stage.started",
+     "stage": "review",
+     "round": 1
+    }
+   }
+  },
+  {
+   "cursor": 105,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": "00000000-0000-4000-8000-000000000000",
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 18,
+    "ts": "2026-12-28T16:23:36.592Z",
+    "event": {
+     "type": "stage.ended",
+     "stage": "review",
+     "outcome": "failed",
+     "round": 1,
+     "reason": "the reviewer found 1 blocker(s)"
+    }
+   }
+  },
+  {
+   "cursor": 106,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": "00000000-0000-4000-8000-000000000000",
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 19,
+    "ts": "2026-12-28T16:23:36.592Z",
+    "event": {
+     "type": "stage.started",
+     "stage": "fix"
+    }
+   }
+  },
+  {
+   "cursor": 118,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": "00000000-0000-4000-8000-000000000000",
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 22,
+    "ts": "2026-12-28T16:24:13.314Z",
+    "event": {
+     "type": "stage.ended",
+     "stage": "fix",
+     "outcome": "passed"
+    }
+   }
+  },
+  {
+   "cursor": 119,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": "00000000-0000-4000-8000-000000000000",
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 23,
+    "ts": "2026-12-28T16:24:13.314Z",
+    "event": {
+     "type": "stage.started",
+     "stage": "gates",
+     "round": 2
+    }
+   }
+  },
+  {
+   "cursor": 125,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": "00000000-0000-4000-8000-000000000000",
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 25,
+    "ts": "2026-12-28T16:24:15.375Z",
+    "event": {
+     "type": "stage.ended",
+     "stage": "gates",
+     "outcome": "passed",
+     "round": 2
+    }
+   }
+  },
+  {
+   "cursor": 126,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": "00000000-0000-4000-8000-000000000000",
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 26,
+    "ts": "2026-12-28T16:24:15.375Z",
+    "event": {
+     "type": "stage.started",
+     "stage": "review",
+     "round": 2
+    }
+   }
+  },
+  {
+   "cursor": 155,
+   "envelope": {
+    "v": 1,
+    "origin": "orchestrator",
+    "machine_id": "local-worker",
+    "run_id": "1538c5d7-e5e2-4bfc-ae66-d3ef68433540",
+    "session_id": "00000000-0000-4000-8000-000000000000",
+    "agent_id": null,
+    "run_kind": "ticket",
+    "seq": 29,
+    "ts": "2026-12-28T16:25:09.547Z",
+    "event": {
+     "type": "stage.ended",
+     "stage": "review",
+     "outcome": "failed",
+     "round": 2,
+     "reason": "the reviewer still found 1 blocker(s) after 1 round(s) of fixes"
+    }
+   }
+  }
+ ]
+}

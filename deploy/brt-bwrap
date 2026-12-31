@@ -1,0 +1,4 @@
+#!/bin/sh
+# Installed as /usr/local/bin/bwrap, before /usr/bin in the PATH, for the profile deploy/brt-bwrap.apparmor. It starts the
+# bubblewrap of the system, so an update of that package counts here too.
+exec /usr/bin/bwrap "$@"

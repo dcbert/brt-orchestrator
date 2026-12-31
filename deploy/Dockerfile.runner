@@ -1,0 +1,108 @@
+# Runner image: the runner, bubblewrap 0.13.1 (it has --overlay-src), socat, gh and jq.
+# Node and Python. Other languages only when BRT_WORKER_TOOLS names them. No Claude login, no forge login. See docs/guides/runner-image.md.
+# Build from the repository root:
+#   docker build -f deploy/Dockerfile.runner -t brt-runner:local .
+
+# Node on Debian 12. The version is the same in deploy/Dockerfile and in CI; a test compares them.
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS brt-bwrap
+ARG BWRAP_VERSION=0.13.1
+ARG BWRAP_SHA256=0e85c8702248b8dd64144f594147553650cdd0e4c951690345faace79c217c4d
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl xz-utils gcc libc6-dev meson ninja-build pkg-config libcap-dev python3 \
+    && rm -rf /var/lib/apt/lists/* # brt-image
+WORKDIR /src
+COPY deploy/download.sh ./
+RUN ./download.sh "$BWRAP_SHA256" bubblewrap.tar.xz "https://github.com/containers/bubblewrap/releases/download/v${BWRAP_VERSION}/bubblewrap-${BWRAP_VERSION}.tar.xz" \
+    && tar -xJf bubblewrap.tar.xz \
+    && cd "bubblewrap-${BWRAP_VERSION}" \
+    && meson setup build -Dselinux=disabled -Dman=disabled -Dbash_completion=disabled -Dzsh_completion=disabled -Dtests=false \
+    && meson compile -C build -j2 \
+    && meson install -C build --destdir /out \
+    && test -x /out/usr/local/bin/bwrap \
+    && test ! -u /out/usr/local/bin/bwrap # brt-image
+
+# Bookworm's git is 2.39. The runner needs 2.41 or later: `--attr-source` and `check-attr --source` capture a diff.
+# Git 2.47.3 is the version CI runs the suite with. Built here so it links against Debian 12's glibc.
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS brt-git
+ARG GIT_VERSION=2.47.3
+ARG GIT_SHA256=9c2eb1250781b3e5bfef098572d07fdf132d67e6c065e4307332ade9819a1501
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl xz-utils gcc make libssl-dev libcurl4-gnutls-dev libexpat1-dev zlib1g-dev gettext \
+    && rm -rf /var/lib/apt/lists/* # brt-image
+WORKDIR /src
+COPY deploy/download.sh ./
+RUN ./download.sh "$GIT_SHA256" git.tar.xz "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz" "https://www.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz" \
+    && tar -xJf git.tar.xz \
+    && cd "git-${GIT_VERSION}" \
+    && make prefix=/usr/local NO_TCLTK=1 -j2 all \
+    && make prefix=/usr/local NO_TCLTK=1 DESTDIR=/out install \
+    && test -x /out/usr/local/bin/git # brt-image
+
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS brt-gh
+ARG GH_VERSION=2.108.0
+ARG GH_SHA256_AMD64=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
+ARG GH_SHA256_ARM64=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* # brt-image
+WORKDIR /src
+COPY deploy/download.sh ./
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in amd64) sha="$GH_SHA256_AMD64" ;; arm64) sha="$GH_SHA256_ARM64" ;; *) echo "no gh for $arch" >&2; exit 1 ;; esac \
+    && ./download.sh "$sha" gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz" \
+    && tar -xzf gh.tar.gz \
+    && install -D -m 755 "gh_${GH_VERSION}_linux_${arch}/bin/gh" /out/usr/local/bin/gh # brt-image
+
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS brt-deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY packages/protocol/package.json packages/protocol/
+COPY packages/runner/package.json packages/runner/
+COPY packages/server/package.json packages/server/
+COPY packages/testkit/package.json packages/testkit/
+COPY packages/web/package.json packages/web/
+RUN npm ci --omit=dev -w @brt/runner # brt-image
+
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS brt-worker
+# socat is the session sandbox. curl is what the terminal-session hooks run. ca-certificates is https.
+# Python is for the gates of the repos; Debian has its venv module and pip in packages of their own.
+# Those packages are Debian 12's current ones; the patch level is not pinned. Git and bubblewrap are the
+# pinned builds above. Bookworm's bubblewrap is 0.8 or 0.9 and has no --overlay-src.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      socat curl ca-certificates jq libcurl3-gnutls libexpat1 zlib1g \
+      python3 python3-venv python3-pip python-is-python3 \
+    && rm -rf /var/lib/apt/lists/* # brt-image
+COPY --from=brt-bwrap /out/usr/local/bin/bwrap /usr/local/bin/bwrap
+COPY --from=brt-git /out/usr/local /usr/local
+COPY --from=brt-gh /out/usr/local/bin/gh /usr/local/bin/gh
+RUN ldd /usr/local/bin/bwrap \
+    && test ! -u /usr/local/bin/bwrap \
+    && bwrap --version \
+    && bwrap --help | grep -q -- '--overlay-src' \
+    && git --version | grep -q '2.47.3' \
+    && git check-attr -h 2>&1 | grep -q -- '--source' \
+    && python -m venv /tmp/venv && /tmp/venv/bin/pip --version && pip --version && rm -r /tmp/venv # brt-image
+# More languages that the repos of this worker need. Empty by default: the image then has Node and Python only.
+ARG BRT_WORKER_TOOLS=""
+ENV BRT_WORKER_TOOLS=$BRT_WORKER_TOOLS
+COPY deploy/worker-tools.sh /usr/local/sbin/brt-worker-tools
+RUN [ -z "$BRT_WORKER_TOOLS" ] || /usr/local/sbin/brt-worker-tools $BRT_WORKER_TOOLS # brt-image
+ENV NODE_ENV=production \
+    HOME=/var/lib/brt
+WORKDIR /opt/brt-orchestrator
+COPY --from=brt-deps /app/node_modules node_modules
+COPY package.json LICENSE NOTICE THIRD-PARTY.md ./
+COPY packages/protocol/package.json packages/protocol/
+COPY packages/protocol/src packages/protocol/src
+COPY packages/testkit/package.json packages/testkit/
+COPY packages/testkit/src packages/testkit/src
+COPY packages/runner/package.json packages/runner/
+COPY packages/runner/src packages/runner/src
+COPY deploy/runner-entrypoint.sh deploy/worker-setup.sh deploy/runner.env.example deploy/
+# A new named volume takes the owner of this directory, so brt can write its state.
+RUN groupadd --gid 10001 brt \
+    && useradd --uid 10001 --gid 10001 --home-dir /var/lib/brt --create-home --shell /usr/sbin/nologin brt \
+    && mkdir -p /var/lib/brt/.config/brt /var/lib/brt/.local/share/brt /var/lib/brt/.cache /var/lib/brt/.npm \
+    && chown -R brt:brt /var/lib/brt \
+    && chmod 755 deploy/runner-entrypoint.sh deploy/worker-setup.sh # brt-image
+USER brt
+ENTRYPOINT ["/opt/brt-orchestrator/deploy/runner-entrypoint.sh"]

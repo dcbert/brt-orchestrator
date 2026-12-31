@@ -1,0 +1,286 @@
+.brt-scene {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 240px;
+  overflow: hidden;
+  background: var(--color-canvas);
+  color: var(--color-fg);
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+  contain: strict;
+}
+
+.brt-scene canvas {
+  touch-action: none;
+}
+
+.brt-scene-view {
+  position: absolute;
+  inset: 0;
+}
+
+/* A wide window has room to put the open legend beside the picture, so it covers no machine. */
+@media (min-width: 1280px) {
+  .brt-scene:has(> .brt-scene-legend[data-open="true"]) > .brt-scene-view {
+    left: 340px;
+  }
+
+  .brt-scene > .brt-scene-legend {
+    max-width: 320px;
+  }
+
+  .brt-scene > .brt-scene-legend .brt-fleet-legend-list {
+    grid-template-columns: repeat(2, auto);
+  }
+}
+
+.brt-scene-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.brt-scene-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  padding: 3px 7px 3px 6px;
+  border: 1px solid color-mix(in oklab, var(--color-line-strong) 80%, transparent);
+  border-radius: 5px;
+  background: color-mix(in oklab, var(--color-canvas) 82%, transparent);
+  font-size: var(--text-body);
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  will-change: transform;
+}
+
+/* Only what waits for a person or failed takes a colour. */
+.brt-scene-label[data-mark="need"] {
+  border-color: var(--color-need);
+}
+
+.brt-scene-label[data-mark="failed"] {
+  border-color: var(--color-failed);
+}
+
+.brt-scene-label[data-status="done"],
+.brt-scene-label[data-status="stopped"] {
+  color: var(--color-muted);
+}
+
+.brt-scene-label[data-selected="true"] {
+  border-color: var(--color-ink);
+  background: color-mix(in oklab, var(--color-raised) 92%, transparent);
+}
+
+.brt-scene-label-1,
+.brt-scene-label-2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.brt-scene-label-2 {
+  margin-top: 2px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--text-body);
+  color: var(--color-muted);
+}
+
+.brt-scene-card {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 270px;
+  padding: 9px 11px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 8px;
+  background: var(--color-raised);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--text-body);
+  line-height: 1.4;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.brt-scene-card[hidden] {
+  display: none;
+}
+
+.brt-scene-card-title {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.brt-scene-card-status {
+  font-weight: 500;
+  color: var(--color-muted);
+}
+
+.brt-scene-card-desc {
+  margin-top: 3px;
+  color: var(--color-muted);
+}
+
+.brt-scene-card dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  margin: 7px 0 0;
+}
+
+.brt-scene-card dt {
+  color: var(--color-muted);
+}
+
+.brt-scene-card dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.brt-scene-tools {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: flex;
+  gap: 6px;
+  z-index: 2;
+}
+
+.brt-scene button {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--color-control);
+  border-radius: 0.375rem;
+  background: var(--color-raised);
+  color: var(--color-fg);
+  font: inherit;
+  font-size: var(--text-body);
+  line-height: 20px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.brt-scene button:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
+}
+
+.brt-scene button:hover {
+  background: var(--color-hover);
+}
+
+.brt-scene-legend {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  max-width: min(330px, calc(100% - 20px));
+  padding: 7px 10px 8px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-canvas);
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+  color: var(--color-muted);
+  z-index: 2;
+}
+
+/* On a narrow screen the open legend leaves part of the picture in view. */
+@media (max-width: 1023px) {
+  .brt-scene .brt-scene-legend {
+    max-height: 60%;
+    overflow: auto;
+  }
+}
+
+.brt-scene-legend[data-open="false"] {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.brt-scene .brt-scene-legend-toggle {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+}
+
+.brt-scene-legend[data-open="true"] .brt-scene-legend-toggle {
+  float: right;
+  margin: -2px -4px 0 6px;
+  border-color: transparent;
+  background: none;
+  color: var(--color-muted);
+}
+
+.brt-scene-legend-status {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px 10px;
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+}
+
+.brt-scene-legend-status li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-fg);
+}
+
+.brt-scene-legend-hint {
+  color: var(--color-muted);
+}
+
+.brt-scene-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+.brt-scene-legend-row svg {
+  flex: none;
+}
+
+.brt-scene-legend-pulses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 8px;
+  margin-top: 5px;
+}
+
+.brt-scene-legend-pulse {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.brt-scene-legend-pulse i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.brt-scene-unavailable {
+  display: grid;
+  place-items: center;
+  text-align: center;
+  padding: 24px;
+  contain: none;
+}
+
+.brt-scene-unavailable p {
+  max-width: 40ch;
+  margin: 6px auto 0;
+  color: var(--color-muted);
+}

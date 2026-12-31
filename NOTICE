@@ -1,0 +1,6 @@
+BRT Orchestrator
+Copyright 2026 Davide Bert (@bertdev on X)
+
+deploy/runner.seccomp.json is a changed copy of the default seccomp profile of
+Docker (Moby), Copyright 2012-2017 Docker, Inc., Apache License 2.0.
+This product includes software developed at Docker, Inc. (https://www.docker.com).

@@ -1,0 +1,25 @@
+name: I tried BRT
+description: Where you stopped, what you expected, or a question.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Short answers are fine, and a question is welcome here too. Issues are public: please write no code and no names of companies.
+  - type: textarea
+    id: wanted
+    attributes:
+      label: What did you want to do?
+    validations:
+      required: true
+  - type: textarea
+    id: stopped
+    attributes:
+      label: Where did you stop?
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+  - type: textarea
+    id: instead
+    attributes:
+      label: What would you use instead?

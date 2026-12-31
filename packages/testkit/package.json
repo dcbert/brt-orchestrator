@@ -1,0 +1,15 @@
+{
+  "name": "@brt/testkit",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Fake session driver that replays recorded streams, for tests without tokens",
+  "exports": {
+    ".": "./src/index.ts",
+    "./sources": "./src/sources.ts"
+  },
+  "dependencies": {
+    "@brt/protocol": "^0.1.0"
+  }
+}

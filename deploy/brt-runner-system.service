@@ -1,0 +1,38 @@
+# systemd system unit for the brt runner as its own user (brt). install-runner.sh --system prints how to install
+# it and fills in the install folder, node and PATH (quoted for systemd). It is never installed or enabled by the script.
+[Unit]
+Description=BRT runner as the dedicated user brt (drives Claude Code sessions for the BRT orchestrator)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=brt
+Group=brt
+WorkingDirectory=@INSTALL_DIR@
+Environment=HOME=/var/lib/brt
+Environment=BRT_ENV_FILE=/var/lib/brt/.config/brt/runner.env
+# Tells the runner (and the machine card) that it runs as a user made for it.
+Environment=BRT_DEDICATED_USER=1
+Environment=@PATH@
+ExecStart=@NODE@ packages/runner/src/main.ts
+Restart=on-failure
+RestartSec=10
+KillMode=mixed
+TimeoutStopSec=30
+
+# The whole file system is read-only for the runner except its home and state folder. bwrap (gate sandbox)
+# needs unprivileged user namespaces: do not add RestrictNamespaces= or PrivateUsers= here. It also needs openat2,
+# which RestrictSUIDSGID= blocks: do not add that one either.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/brt
+UMask=0077
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

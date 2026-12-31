@@ -1,0 +1,6 @@
+# A question has no form of its own: it goes into "I tried BRT".
+blank_issues_enabled: false
+contact_links:
+  - name: A security problem
+    url: https://github.com/dcbert/brt-orchestrator/security/advisories/new
+    about: Report it privately. Do not open an issue for it.

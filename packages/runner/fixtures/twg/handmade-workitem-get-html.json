@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "data": {
+    "key": "PROJ-124",
+    "summary": "Show the fan speed in the status bar",
+    "status": { "name": "In Progress" },
+    "url": "https://example.atlassian.net/browse/PROJ-124",
+    "labels": [{ "name": "ui" }],
+    "description": "<p>The status bar should show the fan speed &amp; the temperature.</p><ul><li>Update every second</li><li>Use <code>rpm</code></li></ul><script>alert(1)</script>"
+  }
+}

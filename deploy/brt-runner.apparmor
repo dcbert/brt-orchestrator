@@ -1,0 +1,86 @@
+# AppArmor profile for the runner container. Docker's docker-default denies mount, and on Ubuntu 24.04
+# an unprivileged user namespace is refused unless the profile allows userns. This is docker-default
+# (moby/profiles apparmor template, abi 4.0, with network unix so ABI 4 still allows abstract sockets)
+# plus mount, umount, pivot_root and userns, and a hole for the one sysctl bubblewrap --disable-userns writes.
+#
+# Tested on Ubuntu 26.04, see docs/guides/runner-image.md. Load it once, as root, before docker run or compose:
+#   sudo apparmor_parser -r -W deploy/brt-runner.apparmor
+# The container then uses --security-opt apparmor=brt-runner.
+abi <abi/4.0>,
+#include <tunables/global>
+
+profile brt-runner flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  network,
+  network unix,
+  deny network ax25,
+  deny network ipx,
+  deny network appletalk,
+  deny network netrom,
+  deny network rose,
+  deny network econet,
+  deny network atmsvc,
+  deny network irda,
+  deny network wanpipe,
+  deny network isdn,
+  deny network caif,
+  deny network alg,
+  deny network vsock,
+
+  capability,
+  file,
+  umount,
+  mount,
+  pivot_root,
+  userns,
+
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+  # Writes under /proc/sys stay denied, except user/max_user_namespaces. bubblewrap --disable-userns
+  # sets that sysctl to 1 and then nests one more user namespace. A deny would override an allow, so the
+  # file is excluded from the deny instead of allowed over it.
+  deny @{PROC}/sys/[^ku]** w,
+  deny @{PROC}/sys/u[^s]** w,
+  deny @{PROC}/sys/us[^e]** w,
+  deny @{PROC}/sys/use[^r]** w,
+  deny @{PROC}/sys/user/[^m]** w,
+  deny @{PROC}/sys/user/m[^a]** w,
+  deny @{PROC}/sys/user/ma[^x]** w,
+  deny @{PROC}/sys/user/max[^_]** w,
+  deny @{PROC}/sys/user/max_[^u]** w,
+  deny @{PROC}/sys/user/max_u[^s]** w,
+  deny @{PROC}/sys/user/max_us[^e]** w,
+  deny @{PROC}/sys/user/max_use[^r]** w,
+  deny @{PROC}/sys/user/max_user[^_]** w,
+  deny @{PROC}/sys/user/max_user_[^n]** w,
+  deny @{PROC}/sys/user/max_user_n[^a]** w,
+  deny @{PROC}/sys/user/max_user_na[^m]** w,
+  deny @{PROC}/sys/user/max_user_nam[^e]** w,
+  deny @{PROC}/sys/user/max_user_name[^s]** w,
+  deny @{PROC}/sys/user/max_user_names[^p]** w,
+  deny @{PROC}/sys/user/max_user_namp[^a]** w,
+  deny @{PROC}/sys/user/max_user_nampa[^c]** w,
+  deny @{PROC}/sys/user/max_user_nampac[^e]** w,
+  deny @{PROC}/sys/user/max_user_nampace[^s]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  signal (receive) peer=unconfined,
+  signal (receive) peer=runc,
+  signal (receive) peer=crun,
+  signal (send,receive) peer=brt-runner,
+  signal (send,receive) peer="brt-runner//&unconfined",
+  ptrace (trace,tracedby,read,readby) peer=brt-runner,
+  ptrace (trace,tracedby,read,readby) peer="brt-runner//&unconfined",
+}

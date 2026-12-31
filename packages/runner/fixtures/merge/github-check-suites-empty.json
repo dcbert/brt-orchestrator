@@ -1,0 +1,45 @@
+{
+  "check_suites": [
+    {
+      "app": {
+        "slug": "netlify"
+      },
+      "conclusion": null,
+      "created_at": "2026-12-21T20:57:32Z",
+      "latest_check_runs_count": 0,
+      "status": "queued",
+      "updated_at": "2026-12-21T20:57:32Z"
+    },
+    {
+      "app": {
+        "slug": "cursor"
+      },
+      "conclusion": null,
+      "created_at": "2026-12-21T20:57:32Z",
+      "latest_check_runs_count": 0,
+      "status": "queued",
+      "updated_at": "2026-12-21T20:57:32Z"
+    },
+    {
+      "app": {
+        "slug": "claude"
+      },
+      "conclusion": null,
+      "created_at": "2026-12-21T20:57:32Z",
+      "latest_check_runs_count": 0,
+      "status": "queued",
+      "updated_at": "2026-12-21T20:57:32Z"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "created_at": "2026-12-21T20:57:36Z",
+      "latest_check_runs_count": 1,
+      "status": "completed",
+      "updated_at": "2026-12-21T20:57:48Z"
+    }
+  ],
+  "total_count": 4
+}

@@ -1,0 +1,305 @@
+{
+ "run": {
+  "priority": 0,
+  "id": "2838f417-1c57-4054-b8df-bda2ff10fd46",
+  "kind": "ticket",
+  "repo": "brt-sample",
+  "machine_id": "workshop",
+  "session_id": "cf73e5e4-2320-4eba-9d87-b1ac0060ebcb",
+  "state": "to_evaluate",
+  "labels": [],
+  "created_at": "2026-12-28T11:55:03.331Z",
+  "updated_at": "2026-12-28T11:55:50.313Z",
+  "task": {
+   "title": "Add a discount code to the cart",
+   "text": "total(items, code) takes an optional code. The code SAVE10 takes 10 percent off the total. An unknown code is an error. Add tests."
+  },
+  "started_at": "2026-12-28T11:55:03.394Z",
+  "waits_since": "2026-12-28T11:55:50.313Z",
+  "worked_ms": 46919,
+  "limits": {},
+  "usage": {
+   "input_tokens": 4374,
+   "output_tokens": 3962,
+   "cache_read_tokens": 154046,
+   "cache_creation_tokens": 54520,
+   "cost_usd_estimate": 0.5460459999999999
+  },
+  "stage": "evaluate",
+  "ticket_title": "Add a discount code to the cart",
+  "change_type": "feat",
+  "branch": "feature/add-a-discount-code-to-the-cart-2838f417",
+  "fix_rounds": 0,
+  "gates_passed": true
+ },
+ "stages": [
+  {
+   "stage": "prepare",
+   "wall_ms": 62
+  },
+  {
+   "stage": "baseline",
+   "wall_ms": 211
+  },
+  {
+   "stage": "implement",
+   "wall_ms": 23052
+  },
+  {
+   "stage": "gates",
+   "wall_ms": 299
+  },
+  {
+   "stage": "review",
+   "wall_ms": 23344
+  }
+ ],
+ "last_message": "`total(items, code)` now accepts the optional code: `SAVE10` takes 10 percent off, and any other code throws an error that names the code. `node --test` passes with all 5 tests: the 2 that were there plus 3 new ones for SAVE10, rounding and an unknown code.\n\nTwo things the ticket didn't say, which I settled myself:\n- **Rounding:** totals are whole cents, but 10 percent off doesn't always come out whole. I round to the nearest cent, so a 125-cent cart with SAVE10 costs 113.\n- **What counts as a code:** only a missing code means \"no discount\". An empty string, `null` or lowercase `save10` is treated as an unknown code and throws.",
+ "evidence": {
+  "run_id": "2838f417-1c57-4054-b8df-bda2ff10fd46",
+  "gates_configured": true,
+  "rounds": [
+   {
+    "round": 1,
+    "results": [
+     {
+      "gate_id": "test",
+      "round": 1,
+      "required": true,
+      "status": "passed",
+      "exit_code": 0,
+      "duration_ms": 223,
+      "output_tail": "✔ an empty cart costs nothing (0.468916ms)\n✔ adds price times quantity of each item (0.071378ms)\n✔ the code SAVE10 takes 10 percent off the total (0.047286ms)\n✔ a discounted total is rounded to whole cents (0.039989ms)\n✔ an unknown code is an error (0.221422ms)\nℹ tests 5\nℹ suites 0\nℹ pass 5\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 83.80352\n"
+     }
+    ],
+    "verdicts": [
+     {
+      "gate_id": "test",
+      "required": true,
+      "verdict": "passed",
+      "new_failures": [],
+      "fixed": []
+     },
+     {
+      "gate_id": "brt:empty-diff",
+      "required": true,
+      "verdict": "passed",
+      "new_failures": [],
+      "fixed": []
+     },
+     {
+      "gate_id": "brt:diff-size",
+      "required": true,
+      "verdict": "passed",
+      "new_failures": [],
+      "fixed": []
+     },
+     {
+      "gate_id": "brt:diff-truncated",
+      "required": true,
+      "verdict": "passed",
+      "new_failures": [],
+      "fixed": []
+     }
+    ],
+    "passed": true,
+    "gates_hash": "e9969141219a1f4cf830c1eb52111858ce4d69e82dd5092797aecf68a3b27b5e"
+   }
+  ],
+  "gates_passed": true,
+  "changed_during_gates": [],
+  "fix_rounds": 0,
+  "report_problems": [],
+  "report_problem_details": [],
+  "policy_denials": [],
+  "branch_push_refusal": "This run has a typed task: it keeps its change as a file, and nothing is pushed.",
+  "tree": "12db3ccb7b1969c246205e029f6bc81472ba878a",
+  "ticket": {
+   "repo": "brt-sample",
+   "title": "Add a discount code to the cart",
+   "body": "total(items, code) takes an optional code. The code SAVE10 takes 10 percent off the total. An unknown code is an error. Add tests."
+  },
+  "agent_context": {
+   "items": [
+    {
+     "kind": "instruction",
+     "name": "AGENTS.md",
+     "source": "kit",
+     "path": "../AGENTS.md",
+     "sha256": "1c002e99119cc37d4e3c3290f15618150e9e4fc60a096ca389b5baafdeac94a8",
+     "bytes": 171,
+     "text": "# Team rules\n\n- A change of behaviour has a test.\n- Do what the ticket asks, and not more. When the ticket leaves something open that matters, say it as an open decision.\n"
+    }
+   ]
+  },
+  "branch": "feature/add-a-discount-code-to-the-cart-2838f417",
+  "base_date": "2026-12-28",
+  "base_sha": "711b50e1d1182d90ef3e3540c374d243acbeb046",
+  "sandbox_rounds": [
+   {
+    "round": 0,
+    "home_ro": [],
+    "home_rw": [],
+    "network_off": false,
+    "gate_sandbox": true,
+    "gate_net": "proxy",
+    "gate_cache": "overlay"
+   },
+   {
+    "round": 1,
+    "home_ro": [],
+    "home_rw": [],
+    "network_off": false,
+    "gate_sandbox": true,
+    "gate_net": "proxy",
+    "gate_cache": "overlay"
+   }
+  ],
+  "baseline": {
+   "round": 0,
+   "results": [
+    {
+     "gate_id": "test",
+     "round": 0,
+     "required": true,
+     "status": "passed",
+     "exit_code": 0,
+     "duration_ms": 184,
+     "output_tail": "✔ an empty cart costs nothing (0.410528ms)\n✔ adds price times quantity of each item (0.103232ms)\nℹ tests 2\nℹ suites 0\nℹ pass 2\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 56.775103\n"
+    }
+   ],
+   "gates_hash": "e9969141219a1f4cf830c1eb52111858ce4d69e82dd5092797aecf68a3b27b5e"
+  },
+  "latest": {
+   "round": 1,
+   "results": [
+    {
+     "gate_id": "test",
+     "round": 1,
+     "required": true,
+     "status": "passed",
+     "exit_code": 0,
+     "duration_ms": 223,
+     "output_tail": "✔ an empty cart costs nothing (0.468916ms)\n✔ adds price times quantity of each item (0.071378ms)\n✔ the code SAVE10 takes 10 percent off the total (0.047286ms)\n✔ a discounted total is rounded to whole cents (0.039989ms)\n✔ an unknown code is an error (0.221422ms)\nℹ tests 5\nℹ suites 0\nℹ pass 5\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 83.80352\n"
+    }
+   ],
+   "verdicts": [
+    {
+     "gate_id": "test",
+     "required": true,
+     "verdict": "passed",
+     "new_failures": [],
+     "fixed": []
+    },
+    {
+     "gate_id": "brt:empty-diff",
+     "required": true,
+     "verdict": "passed",
+     "new_failures": [],
+     "fixed": []
+    },
+    {
+     "gate_id": "brt:diff-size",
+     "required": true,
+     "verdict": "passed",
+     "new_failures": [],
+     "fixed": []
+    },
+    {
+     "gate_id": "brt:diff-truncated",
+     "required": true,
+     "verdict": "passed",
+     "new_failures": [],
+     "fixed": []
+    }
+   ],
+   "passed": true,
+   "gates_hash": "e9969141219a1f4cf830c1eb52111858ce4d69e82dd5092797aecf68a3b27b5e"
+  },
+  "diff": {
+   "files": [
+    {
+     "path": "src/cart.js",
+     "status": "modified",
+     "added": 11,
+     "removed": 2,
+     "binary": false
+    },
+    {
+     "path": "test/cart.test.js",
+     "status": "modified",
+     "added": 12,
+     "removed": 0,
+     "binary": false
+    }
+   ],
+   "added": 23,
+   "removed": 2,
+   "patch": "diff --git a/src/cart.js b/src/cart.js\nindex d171d49..8dd3fa0 100644\n--- a/src/cart.js\n+++ b/src/cart.js\n@@ -1,4 +1,13 @@\n+// Discount codes, as the fraction of the total that is taken off.\n+const DISCOUNTS = { SAVE10: 0.1 };\n+\n // The total of a shopping cart, in cents.\n-export function total(items) {\n-  return items.reduce((sum, item) => sum + item.price * item.quantity, 0);\n+// An optional discount code takes its share off; the result is rounded to whole cents.\n+export function total(items, code) {\n+  const sum = items.reduce((sum, item) => sum + item.price * item.quantity, 0);\n+  if (code === undefined) return sum;\n+  if (!Object.hasOwn(DISCOUNTS, code)) {\n+    throw new Error(`Unknown discount code: ${code}`);\n+  }\n+  return Math.round(sum * (1 - DISCOUNTS[code]));\n }\ndiff --git a/test/cart.test.js b/test/cart.test.js\nindex d06e9e9..73b19cc 100644\n--- a/test/cart.test.js\n+++ b/test/cart.test.js\n@@ -9,3 +9,15 @@ test(\"an empty cart costs nothing\", () => {\n test(\"adds price times quantity of each item\", () => {\n   assert.equal(total([{ name: \"tea\", price: 350, quantity: 2 }, { name: \"cup\", price: 900, quantity: 1 }]), 1600);\n });\n+\n+test(\"the code SAVE10 takes 10 percent off the total\", () => {\n+  assert.equal(total([{ name: \"tea\", price: 350, quantity: 2 }, { name: \"cup\", price: 900, quantity: 1 }], \"SAVE10\"), 1440);\n+});\n+\n+test(\"a discounted total is rounded to whole cents\", () => {\n+  assert.equal(total([{ name: \"mint\", price: 125, quantity: 1 }], \"SAVE10\"), 113);\n+});\n+\n+test(\"an unknown code is an error\", () => {\n+  assert.throws(() => total([{ name: \"tea\", price: 350, quantity: 1 }], \"BOGUS\"), /Unknown discount code: BOGUS/);\n+});\n",
+   "truncated": false
+  },
+  "report": {
+   "summary": "total(items, code) in src/cart.js now takes an optional discount code. SAVE10 takes 10 percent off the total, and any other code throws an error that names it. The discounted total is rounded to whole cents. Three tests in test/cart.test.js cover the discount, the rounding and the unknown-code error, and node --test passes.",
+   "commit_subject": "add the SAVE10 discount code to the cart total",
+   "open_decisions": [
+    "A discounted total is rounded to the nearest whole cent with Math.round (125 cents with SAVE10 becomes 113), because totals are in whole cents and the ticket does not say how to round.",
+    "Only a missing code (undefined) means no discount. An empty string, null or a code in another case (such as 'save10') is treated as an unknown code and throws."
+   ],
+   "headline": "The cart total can now take the discount code SAVE10 for 10 percent off, and it refuses unknown codes with an error.",
+   "open_decisions_short": [
+    "Discounted totals are rounded to the nearest cent.",
+    "Only a missing code means no discount; empty, null or lowercase codes are errors."
+   ],
+   "how_to_try": [
+    "Run: node -e \"import('./src/cart.js').then(m => console.log(m.total([{name:'tea',price:350,quantity:2},{name:'cup',price:900,quantity:1}], 'SAVE10')))\" and expect 1440.",
+    "Run the same command with 'BOGUS' instead of 'SAVE10' and expect an error: Unknown discount code: BOGUS.",
+    "Run: node --test and expect 5 passing tests."
+   ]
+  },
+  "decisions": [
+   {
+    "report": 1,
+    "entry": 0,
+    "decision": "A discounted total is rounded to the nearest whole cent with Math.round (125 cents with SAVE10 becomes 113), because totals are in whole cents and the ticket does not say how to round.",
+    "open": true
+   },
+   {
+    "report": 1,
+    "entry": 1,
+    "decision": "Only a missing code (undefined) means no discount. An empty string, null or a code in another case (such as 'save10') is treated as an unknown code and throws.",
+    "open": true
+   }
+  ],
+  "review": {
+   "summary": "The change does what the task asks: an optional code, SAVE10 takes 10 percent off, unknown codes throw, and there are tests for each. Totals without a code are unchanged. The only open questions are pricing decisions the task did not settle.",
+   "findings": [
+    {
+     "severity": "note",
+     "title": "Rounding of discounted totals is an unasked decision",
+     "detail": "The task does not say how to handle fractions of a cent. The change rounds to whole cents with Math.round, so half a cent goes up (125 becomes 113, in the shop's favour), and a test locks this in. Someone who owns pricing should confirm this, or choose rounding down in the customer's favour.",
+     "file": "src/cart.js",
+     "line": 12
+    },
+    {
+     "severity": "note",
+     "title": "Empty string, null and lowercase codes are treated as unknown",
+     "detail": "Only a code that is left out entirely skips the discount. An empty string, null, or 'save10' throws 'Unknown discount code'. This fits the task's wording, but it is an open decision for callers that might pass an empty form field.",
+     "file": "src/cart.js",
+     "line": 9
+    }
+   ]
+  },
+  "usage": {
+   "input_tokens": 4374,
+   "output_tokens": 3962,
+   "cache_read_tokens": 154046,
+   "cache_creation_tokens": 54520,
+   "cost_usd_estimate": 0.5460459999999999
+  },
+  "commit_title": "feat: add the SAVE10 discount code to the cart total",
+  "commit_type": {
+   "type": "feat",
+   "from": "default"
+  }
+ }
+}

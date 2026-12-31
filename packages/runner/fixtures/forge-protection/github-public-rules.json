@@ -1,0 +1,14 @@
+[
+  {
+    "type": "deletion",
+    "ruleset_source_type": "Repository",
+    "ruleset_source": "owner/public-repo",
+    "ruleset_id": 26956056
+  },
+  {
+    "type": "non_fast_forward",
+    "ruleset_source_type": "Repository",
+    "ruleset_source": "owner/public-repo",
+    "ruleset_id": 26956056
+  }
+]

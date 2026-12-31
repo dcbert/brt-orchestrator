@@ -1,0 +1,37 @@
+name: A bug
+description: Something in BRT does not do what it says.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. A security problem does not belong here: report it privately, see SECURITY.md.
+        Remove tokens, private code and names of companies or machines from what you paste.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, step by step, and what you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: For example 0.1.0, and the commit of your checkout, from `git rev-parse --short HEAD`.
+  - type: input
+    id: setup
+    attributes:
+      label: Setup
+      description: Docker or Node and systemd, and the Linux distribution.
+  - type: textarea
+    id: log
+    attributes:
+      label: Messages or log lines
+      render: text

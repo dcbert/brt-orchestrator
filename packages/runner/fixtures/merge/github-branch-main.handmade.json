@@ -1,0 +1,14 @@
+{
+  "name": "main",
+  "commit": { "sha": "1111111111111111111111111111111111111111", "url": "https://api.github.com/repos/owner/repo/commits/1111111111111111111111111111111111111111" },
+  "protected": true,
+  "protection": {
+    "enabled": true,
+    "required_status_checks": {
+      "enforcement_level": "everyone",
+      "contexts": ["check"],
+      "checks": [{ "context": "check", "app_id": 15368 }]
+    }
+  },
+  "protection_url": "https://api.github.com/repos/owner/repo/branches/main/protection"
+}

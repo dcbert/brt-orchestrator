@@ -1,0 +1,14 @@
+{
+  "name": "@brt/protocol",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Shared contract between orchestrator, runner and web UI: events, commands, frames",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

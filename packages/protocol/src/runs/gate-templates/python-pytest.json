@@ -1,0 +1,4 @@
+{
+  "setup": [{ "cmd": "python3 -m venv .venv && echo '*' > .venv/.gitignore && .venv/bin/python -m pip install -e . pytest" }],
+  "gates": [{ "id": "test", "cmd": ".venv/bin/python -m pytest -q --junitxml=\"$BRT_OUT/junit.xml\"", "parser": "junit" }]
+}

@@ -1,0 +1,15 @@
+{
+  "name": "brt-orchestrator",
+  "full_name": "owner/private-repo",
+  "private": true,
+  "visibility": "private",
+  "default_branch": "main",
+  "archived": false,
+  "permissions": {
+    "admin": true,
+    "maintain": true,
+    "push": true,
+    "triage": true,
+    "pull": true
+  }
+}

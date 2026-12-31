@@ -1,0 +1,6 @@
+{
+  "total_count": 1,
+  "check_suites": [
+    { "id": 5001, "head_sha": "2222222222222222222222222222222222222222", "status": "completed", "conclusion": "success", "app": { "slug": "github-actions" }, "latest_check_runs_count": 1 }
+  ]
+}

@@ -1,0 +1,191 @@
+{
+  "apiVersion": "v2",
+  "command": "jira.workitem.get",
+  "request": {
+    "issueIdOrKey": "PROJ-13",
+    "site": "example.atlassian.net",
+    "fields": [
+      "summary",
+      "description",
+      "labels"
+    ]
+  },
+  "data": [
+    {
+      "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
+      "id": "50022",
+      "self": "https://api.atlassian.com/ex/jira/00000000-0000-4000-8000-000000000000/rest/api/3/issue/50022",
+      "key": "PROJ-13",
+      "summary": "brt test: tasks, panel, card, mention",
+      "description": {
+        "type": "doc",
+        "version": 1,
+        "content": [
+          {
+            "type": "taskList",
+            "content": [
+              {
+                "type": "taskItem",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Write the test"
+                  }
+                ],
+                "attrs": {
+                  "localId": "b",
+                  "state": "TODO"
+                }
+              },
+              {
+                "type": "taskItem",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Find the cause"
+                  }
+                ],
+                "attrs": {
+                  "localId": "c",
+                  "state": "DONE"
+                }
+              }
+            ],
+            "attrs": {
+              "localId": "a"
+            }
+          },
+          {
+            "type": "panel",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Do not touch the prices."
+                  }
+                ]
+              }
+            ],
+            "attrs": {
+              "panelType": "warning"
+            }
+          },
+          {
+            "type": "expand",
+            "content": [
+              {
+                "type": "codeBlock",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "line one\n\n```\nline two"
+                  }
+                ]
+              }
+            ],
+            "attrs": {
+              "title": "Log"
+            }
+          },
+          {
+            "type": "orderedList",
+            "attrs": {
+              "order": 3
+            },
+            "content": [
+              {
+                "type": "listItem",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "third"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "codeBlock",
+                    "attrs": {
+                      "language": "sh"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "npm test"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "inlineCard",
+                "attrs": {
+                  "url": "https://example.com/page"
+                }
+              },
+              {
+                "type": "text",
+                "text": " "
+              },
+              {
+                "type": "emoji",
+                "attrs": {
+                  "shortName": ":warning:",
+                  "id": "atlassian-warning",
+                  "text": "⚠️"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "labels": [
+        "brt-test"
+      ],
+      "url": "https://example.atlassian.net/browse/PROJ-13"
+    }
+  ],
+  "meta": {
+    "resourceClass": "entity",
+    "sourceMode": "native",
+    "resourceType": "jira.workitem",
+    "backend": "agg",
+    "meta": {
+      "resourceClass": "entity",
+      "sourceMode": "rest",
+      "apiVersion": "rest-v3",
+      "resourceType": "jira.workitem"
+    },
+    "acquisition": {
+      "requested": 1,
+      "returned": 1,
+      "succeeded": 1,
+      "failed": 0,
+      "omitted": 0,
+      "truncated": 0
+    },
+    "evidence": {
+      "provenance": {
+        "source": "teamwork-graph"
+      },
+      "coverage": {
+        "status": "complete",
+        "covered": [
+          "PROJ-13"
+        ]
+      },
+      "truncation": {
+        "truncated": false
+      }
+    }
+  }
+}

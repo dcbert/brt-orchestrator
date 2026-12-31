@@ -1,0 +1,21 @@
+{
+  "ok": false,
+  "error": {
+    "code": "TWG_TOOL_EXECUTION_FAILED",
+    "kind": "twg_tool_execution_failed",
+    "message": "Failed to create comment: Il ticket non esiste o non disponi dell'autorizzazione necessaria per visualizzarlo.",
+    "statusCode": 404,
+    "traceId": "00000000000000000000000000000000",
+    "requestId": "00000000000000000000000000000000",
+    "downstreamError": {
+      "message": "Failed to create comment: Il ticket non esiste o non disponi dell'autorizzazione necessaria per visualizzarlo.",
+      "statusCode": 404,
+      "service": "backend",
+      "traceId": "00000000000000000000000000000000"
+    },
+    "retry": {
+      "recommended": false,
+      "guidance": "do_not_retry_unchanged"
+    }
+  }
+}

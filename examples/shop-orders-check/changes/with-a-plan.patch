@@ -1,0 +1,255 @@
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 65a3120..a567363 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -50,8 +50,27 @@ We write e-mails into the table `emails`. The mail service, which is another pro
+ 
+ | Job | Every | What it does |
+ |---|---|---|
++| `retry-failed-payments` | 60 minutes | Tries the payment of `payment_failed` orders again, see below |
+ | `cancel-unpaid` | 60 minutes | Cancels orders that are not paid 7 days after they were made |
+ 
++### Retrying failed payments
++
++An order in `payment_failed` gets at most 3 more attempts: 1 hour, 6 hours and 24 hours after the start of the attempt before. The attempts in `payment_attempts` give the count and the time, so an attempt made with `pay-again` counts too.
++
++- Retried: the errors `timeout`, `connection`, `unavailable`, `internal_error` and the declines `insufficient_funds`, `bank_unavailable`, `do_not_honor`.
++- Never retried: an order with a decline `expired_card`, `lost_or_stolen` or `suspected_fraud`, and any other code.
++
++Before each attempt the job asks the provider for the payments of the order (`GET /v1/payments?reference=`). An attempt without an answer can have taken the money, and its webhook can take hours.
++
++| The provider has | The job |
++|---|---|
++| A succeeded payment | Marks the order `paid`, makes no payment |
++| A payment in `processing` | Waits for the next run |
++| Neither | Makes a new attempt, with a new key |
++| The lookup fails | Logs it and waits for the next run |
++
++A failed retry sends no e-mail. The customer gets `payment_failed` once, on the first failure, and then `receipt` or `order_cancelled`.
++
+ ## The clock
+ 
+ Code reads the time from `ctx.clock()`, never from `new Date()`, so that a test can move it.
+diff --git a/docs/runbook.md b/docs/runbook.md
+index d658720..66b5417 100644
+--- a/docs/runbook.md
++++ b/docs/runbook.md
+@@ -2,7 +2,15 @@
+ 
+ ## A customer writes that the payment did not work
+ 
+-The order is in `payment_failed`.
++The order is in `payment_failed`. The job `retry-failed-payments` tries the payment again by itself, up to 3 times within about 31 hours (see `docs/architecture.md`). Look at what it did:
++
++```sh
++sqlite3 shop.sqlite "SELECT started_at, outcome, code FROM payment_attempts WHERE order_id = <order> ORDER BY id"
++```
++
++- Fewer than 4 attempts and the last code can be retried: tell the customer that we try again by ourselves. Nothing else to do.
++- The last code is `expired_card`, `lost_or_stolen` or `suspected_fraud`: the job does not retry. Go to step 4.
++- 4 attempts: the job gave up. Go on with step 1.
+ 
+ 1. Open the dashboard of the provider and search for the number of the order.
+ 2. The dashboard shows a successful payment: press **Send event again** there. The order becomes `paid`.
+diff --git a/src/jobs/index.js b/src/jobs/index.js
+index 60b8259..30a7f18 100644
+--- a/src/jobs/index.js
++++ b/src/jobs/index.js
+@@ -1,4 +1,8 @@
+ import { cancelUnpaid } from "./cancel-unpaid.js";
++import { retryFailedPayments } from "./retry-failed-payments.js";
+ 
+ // The jobs of the service. `run` gets the context and may be async.
+-export const jobs = [{ name: "cancel-unpaid", everyMinutes: 60, run: cancelUnpaid }];
++export const jobs = [
++  { name: "retry-failed-payments", everyMinutes: 60, run: retryFailedPayments },
++  { name: "cancel-unpaid", everyMinutes: 60, run: cancelUnpaid },
++];
+diff --git a/src/jobs/retry-failed-payments.js b/src/jobs/retry-failed-payments.js
+new file mode 100644
+index 0000000..11fb04c
+--- /dev/null
++++ b/src/jobs/retry-failed-payments.js
+@@ -0,0 +1,35 @@
++import { markPaid } from "../orders.js";
++import { takePayment } from "../payments.js";
++
++const HOUR = 60 * 60 * 1000;
++// The wait before each retry, counted from the start of the attempt before it.
++export const RETRY_DELAYS = [1 * HOUR, 6 * HOUR, 24 * HOUR];
++const RETRY_CODES = new Set(["timeout", "connection", "unavailable", "internal_error", "insufficient_funds", "bank_unavailable", "do_not_honor"]);
++const FINAL_CODES = new Set(["expired_card", "lost_or_stolen", "suspected_fraud"]);
++
++function isDue(ctx, attempts) {
++  const retries = attempts.length - 1;
++  if (retries < 0 || retries >= RETRY_DELAYS.length) return false;
++  if (attempts.some((attempt) => FINAL_CODES.has(attempt.code))) return false;
++  const last = attempts.at(-1);
++  if (!RETRY_CODES.has(last.code)) return false;
++  return ctx.clock() - new Date(last.started_at) >= RETRY_DELAYS[retries];
++}
++
++export async function retryFailedPayments(ctx) {
++  const orders = ctx.db.prepare("SELECT * FROM orders WHERE status = 'payment_failed' ORDER BY id").all();
++  for (const order of orders) {
++    const attempts = ctx.db.prepare("SELECT * FROM payment_attempts WHERE order_id = ? ORDER BY id").all(order.id);
++    if (!isDue(ctx, attempts)) continue;
++
++    // An attempt without an answer can still have taken the money, and its webhook can take hours.
++    const found = await ctx.provider.findPayments(String(order.id));
++    if (found.outcome !== "found") {
++      ctx.log(`retry of order ${order.id} skipped: payment lookup failed (${found.code})`);
++      continue;
++    }
++    if (found.payments.some((payment) => payment.status === "succeeded")) markPaid(ctx, order);
++    else if (found.payments.some((payment) => payment.status === "processing")) continue;
++    else await takePayment(ctx, order, { notifyFailure: false });
++  }
++}
+diff --git a/src/orders.js b/src/orders.js
+index 5177d16..abda19c 100644
+--- a/src/orders.js
++++ b/src/orders.js
+@@ -23,8 +23,8 @@ export function markPaid(ctx, order) {
+   else if (findOrder(ctx, order.id).status === "cancelled") ctx.log(`payment for the cancelled order ${order.id}`);
+ }
+ 
+-export function markPaymentFailed(ctx, order) {
+-  if (move(ctx, order, ["awaiting_payment", "payment_failed"], "payment_failed")) queueEmail(ctx, order, "payment_failed");
++export function markPaymentFailed(ctx, order, { notify = true } = {}) {
++  if (move(ctx, order, ["awaiting_payment", "payment_failed"], "payment_failed") && notify) queueEmail(ctx, order, "payment_failed");
+ }
+ 
+ export function cancelOrder(ctx, order) {
+diff --git a/src/payments.js b/src/payments.js
+index ee7f9de..8d92498 100644
+--- a/src/payments.js
++++ b/src/payments.js
+@@ -1,8 +1,8 @@
+ import { randomUUID } from "node:crypto";
+ import { findOrder, markPaid, markPaymentFailed } from "./orders.js";
+ 
+-// Charges the card of the order once and stores the attempt.
+-export async function takePayment(ctx, order) {
++// Charges the card of the order once and stores the attempt. `notifyFailure: false` queues no payment_failed e-mail.
++export async function takePayment(ctx, order, { notifyFailure = true } = {}) {
+   const idempotencyKey = randomUUID();
+   const { lastInsertRowid: attemptId } = ctx.db
+     .prepare("INSERT INTO payment_attempts (order_id, idempotency_key, started_at) VALUES (?, ?, ?)")
+@@ -19,6 +19,6 @@ export async function takePayment(ctx, order) {
+     .prepare("UPDATE payment_attempts SET outcome = ?, code = ?, provider_payment_id = ? WHERE id = ?")
+     .run(result.outcome, result.code ?? null, result.paymentId ?? null, attemptId);
+   if (result.outcome === "succeeded") markPaid(ctx, order);
+-  else markPaymentFailed(ctx, order);
++  else markPaymentFailed(ctx, order, { notify: notifyFailure });
+   return findOrder(ctx, order.id);
+ }
+diff --git a/src/provider-client.js b/src/provider-client.js
+index aeb10d6..eda8a70 100644
+--- a/src/provider-client.js
++++ b/src/provider-client.js
+@@ -19,5 +19,18 @@ export function createProviderClient({ url, timeoutMs }) {
+       if (status === 402) return { outcome: "declined", code: body.code, paymentId: body.id };
+       return { outcome: "error", code: body.code ?? `http_${status}` };
+     },
++
++    async findPayments(reference) {
++      let status, body;
++      try {
++        const response = await fetch(`${url}/v1/payments?reference=${encodeURIComponent(reference)}`, { signal: AbortSignal.timeout(timeoutMs) });
++        status = response.status;
++        body = await response.json();
++      } catch (error) {
++        return { outcome: "error", code: error.name === "TimeoutError" ? "timeout" : "connection" };
++      }
++      if (status === 200) return { outcome: "found", payments: body.payments };
++      return { outcome: "error", code: body.code ?? `http_${status}` };
++    },
+   };
+ }
+diff --git a/test/jobs.test.js b/test/jobs.test.js
+index 7a877df..ced4006 100644
+--- a/test/jobs.test.js
++++ b/test/jobs.test.js
+@@ -5,6 +5,7 @@ import { join } from "node:path";
+ import { test } from "node:test";
+ import { createContext } from "../src/context.js";
+ import { cancelUnpaid } from "../src/jobs/cancel-unpaid.js";
++import { retryFailedPayments } from "../src/jobs/retry-failed-payments.js";
+ import { runDueJobs } from "../src/worker.js";
+ import { startShop } from "./support/shop.js";
+ 
+@@ -70,3 +71,73 @@ test("a restart does not run a job early", async (t) => {
+   again.db.close();
+   assert.equal(runs, 1);
+ });
++
++test("a failed payment is retried after an hour and the order becomes paid", async (t) => {
++  const shop = await startShop(t);
++  const { id } = await shop.order("tok_insufficient_funds");
++  shop.pass({ minutes: 59 });
++  await retryFailedPayments(shop.ctx);
++  assert.equal(shop.attempts().length, 1);
++  shop.provider.willDo("ok");
++  shop.pass({ minutes: 1 });
++  await retryFailedPayments(shop.ctx);
++  assert.equal(await shop.status(id), "paid");
++  assert.equal(shop.attempts().length, 2);
++  assert.deepEqual(shop.emails(), ["payment_failed", "receipt"]);
++});
++
++test("retries stop after the third one, and the order is still cancelled after 7 days", async (t) => {
++  const shop = await startShop(t);
++  const { id } = await shop.order("tok_insufficient_funds");
++  for (const hours of [1, 6, 24, 48]) {
++    shop.pass({ hours });
++    await retryFailedPayments(shop.ctx);
++  }
++  assert.equal(shop.attempts().length, 4);
++  assert.equal(await shop.status(id), "payment_failed");
++  assert.deepEqual(shop.emails(), ["payment_failed"]);
++  shop.pass({ days: 7 });
++  cancelUnpaid(shop.ctx);
++  assert.equal(await shop.status(id), "cancelled");
++  assert.deepEqual(shop.emails(), ["payment_failed", "order_cancelled"]);
++});
++
++for (const card of ["tok_expired_card", "tok_lost_or_stolen", "tok_suspected_fraud"]) {
++  test(`a payment declined with ${card} is not retried`, async (t) => {
++    const shop = await startShop(t);
++    const { id } = await shop.order(card);
++    shop.pass({ days: 2 });
++    await retryFailedPayments(shop.ctx);
++    assert.equal(shop.attempts().length, 1);
++    assert.equal(await shop.status(id), "payment_failed");
++  });
++}
++
++for (const card of ["tok_slow", "tok_internal_error"]) {
++  test(`a payment that succeeded behind a lost answer (${card}) is found and not made again`, async (t) => {
++    const shop = await startShop(t);
++    const { id } = await shop.order(card);
++    assert.equal(await shop.status(id), "payment_failed");
++    await shop.provider.idle();
++    shop.pass({ hours: 1 });
++    await retryFailedPayments(shop.ctx);
++    assert.equal(await shop.status(id), "paid");
++    assert.equal(shop.provider.payments.length, 1);
++    assert.equal(shop.attempts().length, 1);
++  });
++}
++
++test("a payment still in work at the provider is not retried", async (t) => {
++  const shop = await startShop(t);
++  const { id } = await shop.order("tok_insufficient_funds");
++  shop.provider.payments[0].status = "processing";
++  shop.pass({ hours: 1 });
++  await retryFailedPayments(shop.ctx);
++  assert.equal(shop.attempts().length, 1);
++  assert.equal(await shop.status(id), "payment_failed");
++});
++
++test("the retry job is in the list of jobs", async () => {
++  const { jobs } = await import("../src/jobs/index.js");
++  assert.ok(jobs.some((job) => job.name === "retry-failed-payments" && job.everyMinutes === 60));
++});

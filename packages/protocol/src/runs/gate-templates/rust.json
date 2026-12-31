@@ -1,0 +1,8 @@
+{
+  "setup": [{ "cmd": "export CARGO_HOME=\"$HOME/.cache/cargo-home\" && cargo fetch --locked" }],
+  "gates": [
+    { "id": "build", "cmd": "export CARGO_HOME=\"$HOME/.cache/cargo-home\" && cargo build --locked --offline --all-targets" },
+    { "id": "test", "cmd": "export CARGO_HOME=\"$HOME/.cache/cargo-home\" && cargo test --locked --offline" },
+    { "id": "fmt", "cmd": "cargo fmt --check" }
+  ]
+}

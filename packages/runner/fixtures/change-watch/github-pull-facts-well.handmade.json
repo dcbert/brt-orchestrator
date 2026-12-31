@@ -1,0 +1,16 @@
+{
+  "comments": 0,
+  "mergeable": "MERGEABLE",
+  "reviews": [
+    {
+      "author": "user-1",
+      "state": "CHANGES_REQUESTED",
+      "submittedAt": "2026-12-24T10:00:00Z"
+    },
+    {
+      "author": "user-1",
+      "state": "APPROVED",
+      "submittedAt": "2026-12-24T11:00:00Z"
+    }
+  ]
+}

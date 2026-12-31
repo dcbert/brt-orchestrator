@@ -1,0 +1,313 @@
+{
+ "clean": [],
+ "findings": [
+  {
+   "key": "item-0",
+   "tone": "failed",
+   "kind": "finding",
+   "target": "patch-file-0-L2",
+   "html": "Blocker finding: Breaks the parser (src/cli.py:2)"
+  },
+  {
+   "key": "item-1",
+   "tone": "attention",
+   "kind": "finding",
+   "target": "patch-file-0",
+   "html": "Major finding: Flags can be combined (src/cli.py:47)"
+  },
+  {
+   "key": "item-2",
+   "tone": "attention",
+   "kind": "finding",
+   "html": "Major finding: Docs missing"
+  }
+ ],
+ "no review": [
+  {
+   "key": "item-0",
+   "tone": "attention",
+   "kind": "no_review",
+   "target": "evidence-review",
+   "html": "No review: nobody but you reads this change."
+  }
+ ],
+ "no review without change": [],
+ "open decisions": [
+  {
+   "key": "item-0",
+   "tone": "attention",
+   "kind": "decision",
+   "target": "evidence-report",
+   "html": "Decided without you: Used a comma."
+  },
+  {
+   "key": "item-1",
+   "tone": "attention",
+   "kind": "decision",
+   "target": "evidence-report",
+   "html": "Decided without you: Kept the old name."
+  }
+ ],
+ "no gates": [
+  {
+   "key": "no-gates",
+   "tone": "attention",
+   "kind": "no_gates",
+   "html": "<div data-testid=\"no-gates\"><p class=\"font-medium\">No gates are configured for this repo: nothing mechanical checked this run.</p><p class=\"mt-0.5 text-body text-muted\">No test, lint or build ran. &quot;Passed&quot; only means that nothing was checked. Add the repo to agent-docs/gates.json on the worker to get checks.</p></div>"
+  }
+ ],
+ "baseline broken": [
+  {
+   "key": "item-0",
+   "tone": "attention",
+   "kind": "broken_on_base",
+   "target": "evidence-gates",
+   "html": "Failed before the change too, so not a check of this change: lint."
+  }
+ ],
+ "changed during gates": [
+  {
+   "key": "during",
+   "tone": "attention",
+   "kind": "changed_during_gates",
+   "html": "<div class=\"space-y-1.5\" data-testid=\"changed-during-gates\"><p>These files changed while the gates ran. They are not delivered:</p><ul class=\"space-y-0.5\"><li class=\"font-mono text-body break-all text-fg\">out/a.txt</li><li class=\"font-mono text-body break-all text-fg\">out/b.txt</li></ul></div>"
+  }
+ ],
+ "truncated": [
+  {
+   "key": "unreadable",
+   "tone": "attention",
+   "target": "evidence-change",
+   "html": "<span data-testid=\"unreadable-files\">The patch was cut at the size limit, so the page does not show the whole change: 1 of 2 files are not shown in full.</span>"
+  }
+ ],
+ "content missing": [
+  {
+   "key": "unreadable",
+   "tone": "failed",
+   "target": "evidence-change",
+   "html": "<span data-testid=\"unreadable-files\">1 changed file is not in the patch in full, so you cannot see everything that changed in it here.</span>"
+  }
+ ],
+ "binary": [],
+ "report problems": [
+  {
+   "key": "problems",
+   "tone": "attention",
+   "html": "<div data-testid=\"report-problems\"><p>Report and change problems (2): a report the pipeline could not read, or something in the change to check with care.</p><ul class=\"mt-1 list-disc space-y-0.5 pl-5 text-body\"><li>The report had no json block.</li><li>The change adds or modifies a .gitattributes file, which can change how files are shown in this diff.</li></ul></div>"
+  }
+ ],
+ "unfetched base": [
+  {
+   "key": "unfetched",
+   "tone": "attention",
+   "kind": "unfetched_base",
+   "html": "<div data-testid=\"unfetched-base\"><p>The run started from the local copy of the default branch, because origin could not be fetched. How far behind origin that copy is cannot be known.</p><ul class=\"mt-1 space-y-0.5 text-body\"><li><span class=\"font-mono\">origin/main</span> at <span class=\"font-mono\">abc1234</span></li></ul></div>"
+  }
+ ],
+ "remote branch found": [
+  {
+   "key": "remote",
+   "tone": "attention",
+   "kind": "remote_branch",
+   "html": "<div data-testid=\"remote-branch\"><p>The branch<span class=\"font-mono\"> feature/GH-12</span> already existed on the remote when the run was prepared. The run started from the default branch.</p><ul class=\"mt-1 space-y-0.5 text-body\"><li>on the remote<span class=\"font-mono\"> at abc</span>. The push of the delivery will move that branch forward.</li></ul></div>"
+  }
+ ],
+ "remote branch refused": [
+  {
+   "key": "remote",
+   "tone": "failed",
+   "kind": "remote_branch",
+   "html": "<div data-testid=\"remote-branch\"><p>The branch<span class=\"font-mono\"> feature/GH-12</span> already existed on the remote when the run was prepared. The run started from the default branch.</p><ul class=\"mt-1 space-y-0.5 text-body\"><li>on the remote<span class=\"font-mono\"> at abc</span>. The push of the delivery will be refused while that branch holds other commits.</li></ul></div>"
+  }
+ ],
+ "remote branch continued": [
+  {
+   "key": "remote",
+   "tone": "attention",
+   "kind": "remote_branch",
+   "html": "<div data-testid=\"remote-branch\"><p>The branch<span class=\"font-mono\"> feature/GH-12</span> already existed on the remote when the run was prepared. A person chose to continue it: the run started from its commits.</p><p class=\"mt-1 font-medium\" data-testid=\"continued-branch\">This branch already had 2 commits that are not on the default branch. They are part of the change request and are not shown in this diff. Its open pull request https://github.com/o/r/pull/9 gets the title and the body of this run, in place of its own.</p><ul class=\"mt-1 space-y-0.5 text-body\"><li>on the remote<span class=\"font-mono\"> at abc</span>, open pull request <a href=\"https://github.com/o/r/pull/9\" target=\"_blank\" rel=\"noreferrer\" class=\"break-all link\">https://github.com/o/r/pull/9</a>. The push of the delivery will move that branch forward, and its open pull request will get the new title and body.</li></ul></div>"
+  }
+ ],
+ "remote branch error": [
+  {
+   "key": "remote",
+   "tone": "attention",
+   "kind": "remote_branch",
+   "html": "<div data-testid=\"remote-branch\"><ul class=\"mt-1 space-y-0.5 text-body\"><li>not checked<span class=\"text-muted\"> (could not reach origin)</span></li></ul></div>"
+  }
+ ],
+ "branch choice": [
+  {
+   "key": "remote",
+   "tone": "info",
+   "kind": "remote_branch",
+   "html": "<div data-testid=\"remote-branch\"><p>The ticket branch already existed on the remote, so the run asked a person first.</p><ul class=\"mt-1 space-y-0.5 text-body\" data-testid=\"branch-choices\"><li>A person chose to use another branch name<span class=\"font-mono\"> feature/GH-12-b</span></li></ul></div>"
+  }
+ ],
+ "sandbox opened": [
+  {
+   "key": "sandbox-unreported",
+   "tone": "attention",
+   "html": "<p data-testid=\"sandbox-unreported\" class=\"[overflow-wrap:anywhere]\">The last gate round did not say that it ran in the gate sandbox, so nothing shows that the gates were confined.</p>"
+  },
+  {
+   "key": "sandbox",
+   "tone": "attention",
+   "html": "<div data-testid=\"sandbox-opened\"><p>gates.json changes the gate sandbox for this repo.</p><p class=\"mt-0.5 text-body text-muted\">As the run was prepared.</p><div class=\"mt-1\"><p class=\"text-body text-muted\">Gate code could read:</p><ul class=\"mt-0.5 space-y-0.5\"><li class=\"font-mono text-body break-all text-fg\">~/.cargo</li></ul></div></div>"
+  }
+ ],
+ "no gate sandbox": [
+  {
+   "key": "sandbox",
+   "tone": "attention",
+   "html": "<div data-testid=\"sandbox-opened\"><p class=\"mt-1 text-body\">This worker ran the gates without the gate sandbox.</p></div>"
+  }
+ ],
+ "host network": [
+  {
+   "key": "sandbox",
+   "tone": "attention",
+   "html": "<div data-testid=\"sandbox-opened\"><p class=\"mt-1 text-body\">Gate network: host. The gates of round 1 could reach the services on the worker&#x27;s loopback address.</p></div>"
+  }
+ ],
+ "proxy fallback": [
+  {
+   "key": "net-fallback",
+   "tone": "attention",
+   "html": "<div data-testid=\"sandbox-net-fallback\"><p class=\"[overflow-wrap:anywhere]\">Gate network: host (proxy unavailable). The gates of round 1 could reach the services on the worker&#x27;s loopback address.</p></div>"
+  }
+ ],
+ "shared cache in setup": [
+  {
+   "key": "sandbox",
+   "tone": "attention",
+   "html": "<div data-testid=\"sandbox-opened\"><p class=\"mt-1 text-body\">Tool caches: shared. The setup steps could leave files in the worker&#x27;s tool caches for later runs.</p></div>"
+  }
+ ],
+ "lost events": [
+  {
+   "key": "lost",
+   "tone": "attention",
+   "html": "17 events of this run are missing: the server lost them, probably because its database was restored from a backup. A gate result, a refused command or a commit can be missing on this page. Look at the change on the forge too."
+  }
+ ],
+ "policy denials": [
+  {
+   "key": "denials",
+   "tone": "attention",
+   "html": "<div data-testid=\"denials\"><p>Refused by the policy (1):</p><ul class=\"mt-1 space-y-0.5 text-body\"><li class=\"min-w-0\"><span class=\"font-mono text-fg\">Bash</span><span class=\"text-muted\">, implement</span><span class=\"text-muted\">: curl is not allowed</span></li></ul></div>"
+  }
+ ],
+ "workspace clean": [],
+ "workspace repo notes": [
+  {
+   "key": "item-0",
+   "tone": "attention",
+   "kind": "changed_during_gates",
+   "html": "Changed while the gates ran, and not delivered: api/dist/x.js."
+  },
+  {
+   "key": "repo-api-0",
+   "tone": "attention",
+   "html": "Repo api: No gates are configured for this repo: nothing mechanical checked its change."
+  },
+  {
+   "key": "repo-web-0",
+   "tone": "attention",
+   "html": "Repo web: No gate of this repo ran: the setup command `npm ci` failed with exit code 1 in the clone"
+  },
+  {
+   "key": "repo-web-1",
+   "tone": "attention",
+   "html": "Repo web: This diff does not show these files, because an ignore rule that is new since the base commit hides them. The gates see them: &quot;secret.env&quot;."
+  },
+  {
+   "key": "repo-web-2",
+   "tone": "attention",
+   "html": "Repo web: The settings of this repo changed the gate sandbox: its gates could read ~/.npm; had no network."
+  }
+ ],
+ "workspace truncated": [
+  {
+   "key": "unreadable-api",
+   "tone": "attention",
+   "html": "<span data-testid=\"unreadable-files\">Repo api: The patch was cut at the size limit, so the page does not show the whole change: 1 of 1 file are not shown in full.</span>"
+  }
+ ],
+ "workspace not picked": [
+  {
+   "key": "not-picked",
+   "tone": "attention",
+   "html": "api has the issue but is not picked: no change request will close #12."
+  }
+ ],
+ "workspace touched": [
+  {
+   "key": "touched",
+   "tone": "attention",
+   "html": "Gates wrote to a repo without a change, and that is not delivered: web."
+  }
+ ],
+ "everything": [
+  {
+   "key": "item-0",
+   "tone": "failed",
+   "kind": "finding",
+   "html": "Blocker finding: B"
+  },
+  {
+   "key": "remote",
+   "tone": "failed",
+   "kind": "remote_branch",
+   "html": "<div data-testid=\"remote-branch\"><p>The branch<span class=\"font-mono\"> feature/GH-12</span> already existed on the remote when the run was prepared. The run started from the default branch.</p><ul class=\"mt-1 space-y-0.5 text-body\"><li>on the remote. The push of the delivery will be refused while that branch holds other commits.</li></ul></div>"
+  },
+  {
+   "key": "item-1",
+   "tone": "attention",
+   "kind": "finding",
+   "target": "patch-file-0-L2",
+   "html": "Major finding: M (src/cli.py:2)"
+  },
+  {
+   "key": "item-2",
+   "tone": "attention",
+   "kind": "decision",
+   "target": "evidence-report",
+   "html": "Decided without you: d1"
+  },
+  {
+   "key": "no-gates",
+   "tone": "attention",
+   "kind": "no_gates",
+   "html": "<div data-testid=\"no-gates\"><p class=\"font-medium\">No gates are configured for this repo: nothing mechanical checked this run.</p><p class=\"mt-0.5 text-body text-muted\">No test, lint or build ran. &quot;Passed&quot; only means that nothing was checked. Add the repo to agent-docs/gates.json on the worker to get checks.</p></div>"
+  },
+  {
+   "key": "during",
+   "tone": "attention",
+   "kind": "changed_during_gates",
+   "html": "<div class=\"space-y-1.5\" data-testid=\"changed-during-gates\"><p>These files changed while the gates ran. They are not delivered:</p><ul class=\"space-y-0.5\"><li class=\"font-mono text-body break-all text-fg\">x</li></ul></div>"
+  },
+  {
+   "key": "problems",
+   "tone": "attention",
+   "html": "<div data-testid=\"report-problems\"><p>Report and change problems (1): a report the pipeline could not read, or something in the change to check with care.</p><ul class=\"mt-1 list-disc space-y-0.5 pl-5 text-body\"><li>p</li></ul></div>"
+  },
+  {
+   "key": "unfetched",
+   "tone": "attention",
+   "kind": "unfetched_base",
+   "html": "<div data-testid=\"unfetched-base\"><p>The run started from the local copy of the default branch, because origin could not be fetched. How far behind origin that copy is cannot be known.</p><ul class=\"mt-1 space-y-0.5 text-body\"><li><span class=\"font-mono\">api: </span><span class=\"font-mono\">main</span> at <span class=\"font-mono\">abc</span><span class=\"text-muted\"> (offline)</span></li></ul></div>"
+  },
+  {
+   "key": "sandbox",
+   "tone": "attention",
+   "html": "<div data-testid=\"sandbox-opened\"><p class=\"mt-1 text-body\">This worker ran the gates without the gate sandbox.</p></div>"
+  },
+  {
+   "key": "denials",
+   "tone": "attention",
+   "html": "<div data-testid=\"denials\"><p>Refused by the policy (1):</p><ul class=\"mt-1 space-y-0.5 text-body\"><li class=\"min-w-0\"><span class=\"font-mono text-fg\">WebFetch</span><span class=\"text-muted\">: no network</span></li></ul></div>"
+  }
+ ]
+}

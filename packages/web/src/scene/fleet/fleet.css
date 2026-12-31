@@ -1,0 +1,348 @@
+.brt-fleet {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 320px;
+  background: var(--color-canvas);
+  color: var(--color-fg);
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+}
+
+.brt-fleet-stage {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+
+.brt-fleet-stage:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: -2px;
+}
+
+.brt-fleet-label[data-kind="machine"] .brt-scene-label-1 {
+  font-weight: 600;
+}
+
+.brt-fleet-label[data-kind="core"] {
+  font-weight: 600;
+  color: var(--text-color-need);
+}
+
+.brt-fleet-label[data-kind="queue"] {
+  color: var(--color-muted);
+}
+
+.brt-fleet-top {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  max-width: calc(100% - 320px);
+  padding: 6px 11px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--color-canvas) 85%, transparent);
+  font-size: var(--text-body);
+  line-height: 20px;
+  color: var(--color-muted);
+  z-index: 2;
+}
+
+.brt-fleet-mode {
+  font-weight: 600;
+  color: var(--color-fg);
+}
+
+.brt-fleet-mode-live::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--color-ink);
+  vertical-align: 1px;
+}
+
+.brt-fleet-needs {
+  font-weight: 600;
+  color: var(--text-color-need);
+}
+
+.brt-fleet-card dd.brt-fleet-warn {
+  color: var(--text-color-need);
+}
+
+.brt-fleet-card-hint {
+  margin-top: 7px;
+  font-size: var(--text-body);
+  color: var(--color-muted);
+}
+
+.brt-fleet-card {
+  width: 300px;
+}
+
+.brt-fleet-card dd {
+  white-space: normal;
+}
+
+.brt-fleet-legend {
+  max-width: min(390px, calc(100% - 20px));
+  max-height: calc(100% - 70px);
+  overflow: auto;
+}
+
+.brt-fleet-legend-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1px;
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+}
+
+.brt-fleet-legend-list li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.brt-fleet-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 4px;
+}
+
+.brt-fleet-glyph {
+  flex: none;
+}
+
+.brt-fleet-legend-note {
+  padding-top: 5px;
+  border-top: 1px solid var(--color-line);
+  color: var(--color-fg);
+}
+
+.brt-fleet-scrubber {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--color-line);
+  background: var(--color-surface);
+  font-size: var(--text-body);
+  color: var(--color-muted);
+}
+
+.brt-fleet-scrubber button {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--color-control);
+  border-radius: 6px;
+  background: var(--color-raised);
+  color: var(--color-fg);
+  font: inherit;
+  font-size: var(--text-body);
+  cursor: pointer;
+}
+
+.brt-fleet-scrubber button:hover {
+  background: var(--color-hover);
+}
+
+.brt-fleet-modes,
+.brt-fleet-seg {
+  display: inline-flex;
+  flex: none;
+}
+
+.brt-fleet-modes button,
+.brt-fleet-seg button {
+  border-radius: 0;
+  margin-left: -1px;
+}
+
+.brt-fleet-modes button:first-child,
+.brt-fleet-seg button:first-child {
+  border-radius: 6px 0 0 6px;
+  margin-left: 0;
+}
+
+.brt-fleet-modes button:last-child,
+.brt-fleet-seg button:last-child {
+  border-radius: 0 6px 6px 0;
+}
+
+.brt-fleet-scrubber button[aria-pressed="true"] {
+  border-color: var(--color-ink);
+  background: color-mix(in oklab, var(--color-ink) 28%, var(--color-raised));
+  position: relative;
+}
+
+.brt-fleet-live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--color-muted);
+  vertical-align: 1px;
+}
+
+.brt-fleet-scrubber[data-mode="live"] .brt-fleet-live-dot {
+  background: var(--color-ink);
+}
+
+.brt-fleet-play {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 26px;
+  flex: none;
+}
+
+.brt-fleet-track {
+  position: relative;
+  flex: 1;
+  min-width: 120px;
+  height: 30px;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.brt-fleet-track:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.brt-fleet-track-line,
+.brt-fleet-track-fill {
+  position: absolute;
+  left: 0;
+  top: 13px;
+  height: 4px;
+  border-radius: 2px;
+}
+
+.brt-fleet-track-line {
+  right: 0;
+  background: var(--color-line-strong);
+}
+
+.brt-fleet-track-fill {
+  background: var(--color-ink);
+}
+
+.brt-fleet-tick {
+  position: absolute;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.brt-fleet-tick[data-kind="needs"] {
+  top: 2px;
+  height: 10px;
+}
+
+.brt-fleet-tick[data-kind="delivered"] {
+  top: 18px;
+  height: 9px;
+}
+
+.brt-fleet-thumb {
+  position: absolute;
+  top: 7px;
+  width: 4px;
+  height: 16px;
+  margin-left: -2px;
+  border-radius: 2px;
+  background: var(--color-fg);
+  box-shadow: 0 0 0 2px var(--color-canvas);
+  pointer-events: none;
+}
+
+.brt-fleet-time {
+  flex: none;
+  min-width: 118px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fg);
+}
+
+.brt-fleet-scrub-hint {
+  flex: 1;
+}
+
+.brt-fleet-scrub-error {
+  color: var(--color-failed);
+}
+
+.brt-fleet-label .brt-scene-label-2 {
+  font-family: inherit;
+  font-size: var(--text-body);
+}
+
+.brt-fleet-legend .brt-fleet-legend-list {
+  grid-template-columns: repeat(3, auto);
+  gap: 2px 10px;
+}
+
+.brt-fleet-legend-small {
+  color: var(--color-muted);
+}
+
+.brt-fleet-tools {
+  top: 50px;
+  align-items: center;
+}
+
+.brt-fleet-focus {
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--color-canvas) 85%, transparent);
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+/* On a phone the two rows of buttons at the top right leave no room next to them. */
+@media (max-width: 767px) {
+  .brt-fleet-top {
+    flex-wrap: nowrap;
+    gap: 4px 10px;
+    max-width: calc(100% - 20px);
+    white-space: nowrap;
+    overflow-x: auto;
+  }
+
+  .brt-fleet-machines,
+  .brt-fleet-terminals {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .brt-fleet-scrubber {
+    flex-wrap: wrap;
+  }
+
+  .brt-fleet-track {
+    order: 1;
+    flex: 1 0 100%;
+  }
+
+  .brt-fleet-time,
+  .brt-fleet-seg:last-child {
+    order: 2;
+  }
+}

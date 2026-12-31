@@ -1,0 +1,113 @@
+[
+ {
+  "id": 587864483,
+  "iid": 4747,
+  "target_branch": "main",
+  "source_branch": "doc-job-artifact",
+  "project_id": 34675721,
+  "title": "docs: `glab job artifact` is one job only",
+  "state": "opened",
+  "imported": false,
+  "imported_from": "none",
+  "created_at": "2026-12-14T10:26:49.341Z",
+  "updated_at": "2026-12-14T15:15:56.596Z",
+  "upvotes": 0,
+  "downvotes": 0,
+  "author": {
+   "id": 1,
+   "username": "user",
+   "name": "User",
+   "state": "active",
+   "created_at": null,
+   "avatar_url": "",
+   "web_url": "https://gitlab.com/user"
+  },
+  "assignee": {
+   "id": 1,
+   "username": "user",
+   "name": "User",
+   "state": "active",
+   "created_at": null,
+   "avatar_url": "",
+   "web_url": "https://gitlab.com/user"
+  },
+  "assignees": [
+   {
+    "id": 1,
+    "username": "user",
+    "name": "User",
+    "state": "active",
+    "created_at": null,
+    "avatar_url": "",
+    "web_url": "https://gitlab.com/user"
+   }
+  ],
+  "reviewers": [
+   {
+    "id": 1,
+    "username": "user",
+    "name": "User",
+    "state": "active",
+    "created_at": null,
+    "avatar_url": "",
+    "web_url": "https://gitlab.com/user"
+   }
+  ],
+  "source_project_id": 45049979,
+  "target_project_id": 34675721,
+  "labels": [
+   "Category:Job Artifacts",
+   "Community contribution",
+   "devops::verify",
+   "documentation",
+   "group::pipeline execution",
+   "maintenance::refactor",
+   "section::ci",
+   "tw::triaged",
+   "type::maintenance",
+   "workflow::ready for review"
+  ],
+  "label_details": null,
+  "description": "",
+  "draft": false,
+  "milestone": null,
+  "merge_when_pipeline_succeeds": false,
+  "detailed_merge_status": "discussions_not_resolved",
+  "merge_user": null,
+  "merged_at": null,
+  "merge_after": null,
+  "prepared_at": "2026-12-14T10:26:51.374Z",
+  "closed_by": null,
+  "closed_at": null,
+  "sha": "16f7b12d1dc097c6550512b5764a3bbbe06fc60e",
+  "merge_commit_sha": "",
+  "squash_commit_sha": "",
+  "user_notes_count": 16,
+  "should_remove_source_branch": false,
+  "force_remove_source_branch": true,
+  "allow_collaboration": true,
+  "allow_maintainer_to_push": true,
+  "web_url": "https://gitlab.com/gitlab-org/cli/-/merge_requests/4747",
+  "references": {
+   "short": "!4747",
+   "relative": "!4747",
+   "full": "gitlab-org/cli!4747"
+  },
+  "discussion_locked": false,
+  "time_stats": {
+   "human_time_estimate": "",
+   "human_total_time_spent": "",
+   "time_estimate": 0,
+   "total_time_spent": 0
+  },
+  "squash": false,
+  "squash_on_merge": false,
+  "task_completion_status": {
+   "count": 1,
+   "completed_count": 1
+  },
+  "has_conflicts": false,
+  "blocking_discussions_resolved": false,
+  "merged_by": null
+ }
+]

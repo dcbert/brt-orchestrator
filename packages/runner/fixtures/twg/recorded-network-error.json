@@ -1,0 +1,16 @@
+{
+  "ok": false,
+  "error": {
+    "code": "TWG_NETWORK_ERROR",
+    "kind": "twg_network_error",
+    "message": "getaddrinfo EAI_AGAIN api.atlassian.com",
+    "retry": {
+      "recommended": true,
+      "guidance": "retry_with_backoff"
+    },
+    "feedback": {
+      "url": "https://customerfeedback.atlassian.net/servicedesk/customer/portal/4922/create/5988?summary=CLI+failure%3A+twg+jira+workitem+get&email=ana%40example.com&customfield_10043=10109&customfield_10044=10110&customfield_10042=10105&customfield_10047=TWG+CLI+context%0ACLI+version%3A+1.6.2%0APlatform%3A+linux+x64%0AFeedback+type%3A+bug%0ACan+contact%3A+yes%0AFailed+command%3A+twg+jira+workitem+get+--id+%3Cvalue%3E+--fields+%3Cvalue%3E+--output+%3Cvalue%3E+--output-summary+%3Cvalue%3E%0AError+code%3A+TWG_NETWORK_ERROR&customfield_10116=twg-cli+error+output&customfield_10115=00000000-0000-4000-8000-000000000000%3A1700000000000&description=TWG+CLI+context%0ACLI+version%3A+1.6.2%0APlatform%3A+linux+x64%0AFeedback+type%3A+bug%0ACan+contact%3A+yes%0AFailed+command%3A+twg+jira+workitem+get+--id+%3Cvalue%3E+--fields+%3Cvalue%3E+--output+%3Cvalue%3E+--output-summary+%3Cvalue%3E%0AError+code%3A+TWG_NETWORK_ERROR",
+      "failedCommand": "twg jira workitem get --id <value> --fields <value> --output <value> --output-summary <value>"
+    }
+  }
+}

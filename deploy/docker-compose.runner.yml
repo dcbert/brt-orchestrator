@@ -1,0 +1,43 @@
+# Runner image. From the repository root, after loading the AppArmor profile on a host that has AppArmor:
+#   sudo apparmor_parser -r -W deploy/brt-runner.apparmor
+#   BRT_ENV_FILE=/absolute/path/runner.env docker compose -f deploy/docker-compose.runner.yml up --build -d
+# BRT_ENV_FILE is outside the image, owned by uid 10001, mode 600. It is mounted at the path the runner
+# already reads. It is not a Docker secret and it is not copied. doctor needs the same variable because
+# Compose interpolates the file before it starts the container:
+#   BRT_ENV_FILE=/absolute/path/runner.env docker compose -f deploy/docker-compose.runner.yml run --rm runner doctor
+# Logs: docker compose -f deploy/docker-compose.runner.yml logs -f runner
+# Git identity and GH_TOKEN are in docs/guides/runner-image.md. Do not put them in the image.
+name: brt-runner
+
+services:
+  runner:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.runner
+      args:
+        # More languages than Node and Python, such as go (docs/guides/runner-image.md#language-stacks).
+        BRT_WORKER_TOOLS: ${BRT_WORKER_TOOLS:-}
+    image: brt-runner:local
+    restart: unless-stopped
+    # No added capabilities. See docs/guides/runner-image.md.
+    security_opt:
+      - seccomp:runner.seccomp.json
+      - systempaths=unconfined
+      - apparmor:brt-runner
+    environment:
+      # So the page of a run names the commands of this file that copy a change out of the worker.
+      BRT_COMPOSE: runner
+      # Claude Code opens only the connections that it needs for the work: no telemetry, error reports or update
+      # checks. A value of your own in the shell or deploy/.env wins; an empty one switches them on (docs/reference/security.md, "What goes out").
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: ${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC-1}
+      # The same for the telemetry of gh.
+      GH_TELEMETRY: ${GH_TELEMETRY-0}
+    volumes:
+      # Home and state. A named volume is a normal filesystem. bubblewrap cannot put an overlay upper
+      # directory on the container's own writable layer, which is overlayfs.
+      - runner-home:/var/lib/brt
+      # Owned by uid 10001, mode 600. A mode 600 file owned by another user is not readable by brt.
+      - ${BRT_ENV_FILE:?set BRT_ENV_FILE to an absolute path of a mode 600 env file owned by uid 10001}:/var/lib/brt/.config/brt/runner.env:ro
+
+volumes:
+  runner-home:

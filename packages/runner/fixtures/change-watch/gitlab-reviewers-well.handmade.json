@@ -1,0 +1,14 @@
+[
+  {
+    "user": {
+      "id": 1,
+      "username": "user",
+      "name": "User",
+      "state": "active",
+      "avatar_url": "",
+      "web_url": "https://gitlab.com/user"
+    },
+    "state": "approved",
+    "created_at": "2026-12-24T10:00:00.000Z"
+  }
+]

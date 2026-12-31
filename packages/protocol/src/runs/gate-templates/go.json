@@ -1,0 +1,8 @@
+{
+  "setup": [{ "cmd": "export GOMODCACHE=\"$HOME/.cache/go-mod\" && go mod download" }],
+  "gates": [
+    { "id": "build", "cmd": "export GOMODCACHE=\"$HOME/.cache/go-mod\" GOFLAGS=-mod=readonly && go build ./..." },
+    { "id": "vet", "cmd": "export GOMODCACHE=\"$HOME/.cache/go-mod\" GOFLAGS=-mod=readonly && go vet ./..." },
+    { "id": "test", "cmd": "export GOMODCACHE=\"$HOME/.cache/go-mod\" GOFLAGS=-mod=readonly && go test ./..." }
+  ]
+}

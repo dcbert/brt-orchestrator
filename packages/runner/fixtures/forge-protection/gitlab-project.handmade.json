@@ -1,0 +1,9 @@
+{
+  "id": 3,
+  "default_branch": "main",
+  "path": "solar",
+  "path_with_namespace": "group/sub/solar",
+  "only_allow_merge_if_pipeline_succeeds": true,
+  "allow_merge_on_skipped_pipeline": false,
+  "only_allow_merge_if_all_discussions_are_resolved": false
+}

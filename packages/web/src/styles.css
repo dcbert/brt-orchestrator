@@ -1,0 +1,493 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+/* Bundled with the app (SIL Open Font License 1.1); the browser loads only the subsets a page uses. */
+@import "@fontsource-variable/figtree";
+@import "@fontsource-variable/red-hat-mono";
+
+/* public/theme.js sets the class before the first paint; src/theme.ts keeps it in step with the choice of the person. */
+@custom-variant dark (&:is(.dark *));
+
+/* The values of the light theme, and the names of all colours, sizes and corners. docs/development/ui-design.md has the
+   rules, src/components/ui/theme.test.ts the contrast of each pair in both themes. */
+@theme static {
+  --font-sans: "Figtree Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Noto Sans", sans-serif;
+  --font-mono: "Red Hat Mono Variable", ui-monospace, "Cascadia Code", "Fira Code", Menlo, Consolas, monospace;
+
+  /* Five sizes. count is only for times and counts; nothing a person reads as a sentence is under 14 px. */
+  --text-count: 0.75rem;
+  --text-count--line-height: 1rem;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.25rem;
+  --text-read: 1rem;
+  --text-read--line-height: 1.625rem;
+  --text-title: 1rem;
+  --text-title--line-height: 1.375rem;
+  --text-lead: 1.25rem;
+  --text-lead--line-height: 1.625rem;
+  --text-page: 1.75rem;
+  --text-page--line-height: 2.125rem;
+  --text-page--letter-spacing: -0.015em;
+
+  /* Corners: sm for a mark or a row inside a control, md for a control, lg for a group. A page has none. */
+  --radius-sm: 0.25rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+
+  /* floor is what lies around the page, canvas is the page. */
+  --color-floor: #edf0fa;
+  --color-canvas: #ffffff;
+  --color-surface: #f6f8fd;
+  --color-raised: #edf0fa;
+  --color-hover: #e2e7f7;
+  --color-pop: #ffffff;
+  --color-line: #d5dbee;
+  --color-line-strong: #b4bddd;
+  /* Border of a form control and of a station that is not reached: 3:1 or more on every surface (WCAG 1.4.11). */
+  --color-control: #6e78a8;
+  /* Titles, links, focus and the main button. */
+  --color-ink: #14206b;
+  --color-fg: #1b2147;
+  --color-muted: #535c86;
+  --color-overlay: rgb(11 16 48 / 0.45);
+
+  /* The four meanings. need and approved have a second value for words: their mark is too light to read as text. */
+  --color-works: #1b36c4;
+  --color-on-works: #ffffff;
+  --color-need: #ffb81f;
+  --text-color-need: #7a4a00;
+  --color-on-need: #14206b;
+  --color-failed: #b01f18;
+  --color-on-failed: #ffffff;
+  --color-approved: #00b889;
+  --text-color-approved: #00664a;
+  --color-on-approved: #04251c;
+  /* No meaning: the part of a line a run has passed, and a mark that says "nothing to do". */
+  --color-past: #b3bdea;
+  --color-idle: #6e78a8;
+
+  --color-diff-add: #e3f0e9;
+  --color-diff-del: #fae6e4;
+
+  /* Code colours of a diff: 4.5:1 or more also on added and removed lines. */
+  --color-code-foreground: #1b2147;
+  --color-code-background: #ffffff;
+  --color-code-token-constant: #8a3b00;
+  --color-code-token-string: #00573f;
+  --color-code-token-comment: #535c86;
+  --color-code-token-keyword: #7b1fa2;
+  --color-code-token-parameter: #6f4300;
+  --color-code-token-function: #1b36c4;
+  --color-code-token-string-expression: #00573f;
+  --color-code-token-punctuation: #4a5280;
+  --color-code-token-link: #14206b;
+
+  /* The logo: three stations. */
+  --color-logo-first: #7282da;
+  --color-logo-second: #1b36c4;
+  --color-logo-last: #00b889;
+
+  /* Marks of projects (PROJECT_COLOURS of the protocol). Never a state colour and never the only sign: the name is next to it. */
+  --color-project-blue: #3d6ee8;
+  --color-project-teal: #0a8a80;
+  --color-project-green: #3f8a2c;
+  --color-project-yellow: #8f7400;
+  --color-project-orange: #c25a10;
+  --color-project-rose: #cf3a63;
+  --color-project-pink: #b8429f;
+  --color-project-violet: #7a4fe0;
+
+  --shadow-pop: 0 8px 28px rgb(20 32 107 / 0.18);
+}
+
+/* Night. The 3D scenes carry this class themselves: their light and glow need a dark ground in both themes. */
+.dark {
+  --color-floor: #0b1030;
+  --color-canvas: #131a48;
+  --color-surface: #181f55;
+  --color-raised: #1e2760;
+  --color-hover: #28326f;
+  --color-pop: #1a2258;
+  --color-line: #2a3470;
+  --color-line-strong: #414d94;
+  --color-control: #8390d2;
+  --color-ink: #ffffff;
+  --color-fg: #e6e9fa;
+  --color-muted: #a9b2de;
+  --color-overlay: rgb(5 8 26 / 0.6);
+
+  --color-works: #9aa9f8;
+  --color-on-works: #0b1030;
+  --color-need: #ffc23a;
+  --text-color-need: #ffc23a;
+  --color-on-need: #0b1030;
+  --color-failed: #ff9d92;
+  --color-on-failed: #0b1030;
+  --color-approved: #1fd6a4;
+  --text-color-approved: #35dcae;
+  --color-on-approved: #04251c;
+  --color-past: #414d9c;
+  --color-idle: #8390d2;
+
+  --color-diff-add: #16394a;
+  --color-diff-del: #40264d;
+
+  /* Code colours of a diff: 4.5:1 or more also on added and removed lines. */
+  --color-code-foreground: #e6e9fa;
+  --color-code-background: #131a48;
+  --color-code-token-constant: #ffbe98;
+  --color-code-token-string: #86e6c4;
+  --color-code-token-comment: #a9b2de;
+  --color-code-token-keyword: #e0b3ff;
+  --color-code-token-parameter: #ffd27a;
+  --color-code-token-function: #adbaff;
+  --color-code-token-string-expression: #86e6c4;
+  --color-code-token-punctuation: #b9c1ea;
+  --color-code-token-link: #ffffff;
+
+  --color-logo-first: #b1bbeb;
+  --color-logo-second: #7282da;
+  --color-logo-last: #1fd6a4;
+
+  --color-project-blue: #7ea6ff;
+  --color-project-teal: #3cc5b8;
+  --color-project-green: #7fcf6b;
+  --color-project-yellow: #e3c64e;
+  --color-project-orange: #ef9658;
+  --color-project-rose: #f07c95;
+  --color-project-pink: #e48ad8;
+  --color-project-violet: #ab93ff;
+
+  --shadow-pop: 0 8px 28px rgb(0 0 0 / 0.45);
+}
+
+/* The shadcn/ui names of the tokens above. One set of values: change a colour in @theme, not here.
+   bg-muted keeps its meaning of this UI (secondary text), see docs/development/contributing.md. */
+:root,
+.dark {
+  --background: var(--color-canvas);
+  --foreground: var(--color-fg);
+  --card: var(--color-surface);
+  --card-foreground: var(--color-fg);
+  --popover: var(--color-pop);
+  --popover-foreground: var(--color-fg);
+  --primary: var(--color-ink);
+  --primary-foreground: var(--color-canvas);
+  --secondary: var(--color-hover);
+  --secondary-foreground: var(--color-fg);
+  --muted: var(--color-raised);
+  --muted-foreground: var(--color-muted);
+  --accent: var(--color-hover);
+  --accent-foreground: var(--color-fg);
+  --destructive: var(--color-failed);
+  --border: var(--color-line);
+  --input: var(--color-control);
+  --ring: var(--color-ink);
+  color-scheme: light;
+}
+
+.dark {
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-hover: color-mix(in srgb, var(--color-ink) 86%, var(--color-canvas));
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+
+/* A link inside text: always underlined, so that its colour is not the only sign. */
+@utility link {
+  color: var(--color-ink);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  &:hover {
+    text-decoration-thickness: 2px;
+  }
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    background: var(--color-canvas);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    color: var(--color-ink);
+  }
+
+  /* The one focus mark, for every control and in both themes. On a field it lies on the border. */
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+
+  input:not([type="range"], [type="checkbox"], [type="radio"]):focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline-offset: -1px;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--color-works) 28%, transparent);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line-strong) transparent;
+  }
+}
+
+@keyframes brt-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.6;
+  }
+}
+
+.brt-pulse {
+  animation: brt-pulse 1.6s ease-in-out infinite;
+}
+
+.brt-spin {
+  animation: spin 0.9s linear infinite;
+}
+
+/* The stations of a line that loads (components/app/line.tsx) fill one after the other. */
+@keyframes brt-fill {
+  0%,
+  8%,
+  85%,
+  100% {
+    background: var(--color-past);
+  }
+  22%,
+  62% {
+    background: var(--color-works);
+  }
+}
+
+.brt-fill {
+  animation: brt-fill 1.8s infinite both;
+}
+
+/* One pass of a soft light behind the current stage, for one activity of the run (ui/run/RunActivity.tsx).
+   Only opacity and transform of a pseudo-element under the text: no layout, no paint of the text. */
+@keyframes brt-stage-light {
+  0% {
+    opacity: 0;
+    transform: translateX(-100%);
+  }
+  25%,
+  75% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+}
+
+.brt-stage-light {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+.brt-stage-light::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--color-works) 15%, transparent), transparent);
+}
+
+.brt-stage-light[data-light]::after {
+  animation: brt-stage-light 1.2s ease-in-out 1;
+}
+
+/* A figure that counts (ui/shared/useCountTo.ts) takes the width of its final text from the first frame. */
+.brt-count {
+  display: inline-grid;
+}
+
+.brt-count::before {
+  content: attr(data-final);
+  visibility: hidden;
+  grid-area: 1 / 1;
+}
+
+.brt-count > [aria-hidden] {
+  grid-area: 1 / 1;
+  text-align: right;
+}
+
+/* The feed is not live (App.tsx): nothing may suggest that a run works now. */
+[data-feed-stale] .brt-run-motion {
+  animation: none;
+}
+
+/* Calm mode (motion.ts) turns off the same animations and transitions as reduced motion. */
+[data-calm] .brt-pulse,
+[data-calm] .brt-spin,
+[data-calm] .brt-fill,
+[data-calm] .brt-stage-light::after {
+  animation: none;
+}
+
+[data-calm] [data-slot],
+[data-calm] [data-slot] * {
+  animation: none !important;
+}
+
+[data-calm] * {
+  scroll-behavior: auto !important;
+  transition: none !important;
+}
+
+[data-calm] .brt-flow .react-flow__edge.animated path {
+  animation: none;
+  stroke-dasharray: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brt-pulse,
+  .brt-spin,
+  .brt-fill,
+  .brt-stage-light::after {
+    animation: none;
+  }
+
+  /* The open and close animations of the primitives come from data-[state=…]:animate-in variants. */
+  [data-slot],
+  [data-slot] * {
+    animation: none !important;
+  }
+
+  * {
+    scroll-behavior: auto !important;
+    transition: none !important;
+  }
+}
+
+/* A 32 inch 4K screen at 100 %: a pixel is about 0.18 mm there, so the text of a run is one step larger under its
+   header. The utilities read these variables, so no component knows of it. */
+@media (min-width: 3600px) {
+  .brt-content {
+    --text-count: 0.875rem;
+    --text-count--line-height: 1.25rem;
+    --text-body: 1rem;
+    --text-body--line-height: 1.5rem;
+    --text-read: 1.125rem;
+    --text-read--line-height: 1.8125rem;
+    --text-title: 1.125rem;
+    --text-title--line-height: 1.5rem;
+    --text-lead: 1.375rem;
+    --text-lead--line-height: 1.75rem;
+  }
+}
+
+.brt-flow {
+  position: relative;
+  --xy-background-color: var(--color-canvas);
+  --xy-controls-button-background-color: var(--color-raised);
+  --xy-controls-button-background-color-hover: var(--color-hover);
+  --xy-controls-button-color: var(--color-fg);
+  --xy-controls-button-border-color: var(--color-line);
+  --xy-controls-box-shadow: var(--shadow-pop);
+  --xy-minimap-background-color: var(--color-surface);
+  --xy-node-boxshadow-selected: none;
+}
+
+.brt-flow .react-flow__node-agent {
+  border-radius: var(--radius-lg);
+  transition: transform 260ms ease;
+}
+
+.brt-flow .react-flow__node-agent:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 3px;
+}
+
+.brt-flow .react-flow__controls {
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+}
+
+.brt-flow .react-flow__minimap {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-line);
+  overflow: hidden;
+}
+
+.brt-flow .react-flow__attribution {
+  background: transparent;
+  opacity: 0.45;
+  font-size: 9px;
+}
+
+.brt-flow .react-flow__attribution a {
+  color: var(--color-muted);
+}
+
+.brt-handle {
+  opacity: 0;
+  pointer-events: none;
+  width: 1px !important;
+  height: 1px !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  border: 0 !important;
+}
+
+.brt-scrubber {
+  accent-color: var(--color-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brt-flow .react-flow__edge.animated path {
+    animation: none;
+    stroke-dasharray: none;
+  }
+}
+
+.brt-no-picker::-webkit-calendar-picker-indicator {
+  display: none !important;
+}

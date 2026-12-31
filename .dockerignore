@@ -1,0 +1,15 @@
+.git
+node_modules
+**/node_modules
+**/dist
+docs/.vitepress/cache
+examples
+coverage
+*.sqlite
+*.sqlite-*
+*.log
+.brt
+.env
+*.env
+deploy/runner.env
+brt-backup*.tar*

@@ -1,0 +1,31 @@
+# systemd user unit for the brt runner. install-runner.sh fills in the install folder, node and PATH (quoted for systemd).
+[Unit]
+Description=BRT runner (drives Claude Code sessions for the BRT orchestrator)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@INSTALL_DIR@
+# The runner reads its env file itself and refuses one that others can read.
+Environment=BRT_ENV_FILE=%h/.config/brt/runner.env
+# git, claude and the user's ssh setup must be found as in a login shell.
+Environment=@PATH@
+ExecStart=@NODE@ packages/runner/src/main.ts
+Restart=on-failure
+RestartSec=10
+# SIGTERM goes to the runner only, so it can stop its sessions; anything left is killed after the timeout.
+KillMode=mixed
+TimeoutStopSec=30
+
+# Hardening that works in a user manager. The runner must still run git, node and claude in the home folder,
+# so there is no ProtectHome or ProtectSystem; MemoryDenyWriteExecute would break the node JIT.
+# RestrictSUIDSGID= blocks openat2, which bubblewrap (gate sandbox) needs: do not add it.
+NoNewPrivileges=yes
+UMask=0077
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target

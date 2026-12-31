@@ -1,0 +1,35 @@
+# Roadmap
+
+What we want to build after version 0.1.0. **This is a direction, not a promise:** there are no dates, and the order can change with what users report. What BRT cannot do today is in [Is BRT for you?](is-brt-for-you.md).
+
+## Next
+
+| Feature | Why |
+|---|---|
+| **A notice when an agent works very long** | An agent can work for hours in one turn, and today you see it only when you look at the run. BRT should tell you, and you decide whether it goes on. |
+| **Tickets and merge requests on GitLab** | The code is there, but it was never tried on a real GitLab. It needs that test, and the fixes that come out of it. Today a [typed task](guides/typed-task.md) works on a repo from GitLab. |
+| **Ready-made images, also for arm64** | Today Docker builds both images on your machine, and the install was tested only on amd64. |
+
+## Later
+
+| Feature | Why |
+|---|---|
+| **Other coding agents** | BRT works only with Claude. A common layer should let other agents do the same work, with the same checks and the same evaluation. This is a large change: the sandbox, the permissions and the cost estimate must work for each agent. |
+| **More places for tickets** | BRT takes tickets from GitHub and Jira. Candidates are Linear, Azure DevOps, and Gitea or Forgejo. |
+| **Tighter isolation** | Code under test can reach the public internet. You should be able to say which addresses a repo needs and close the rest. The [security page](reference/security.md) lists the other open points. |
+| **Roles and company sign-in** | Every person with a login can do the same today. A team needs to say who may approve, and to use the accounts it already has. |
+
+## Exploring
+
+We do not know yet whether or how we will do these.
+
+- **Automatic delivery that is no longer experimental.** It needs a long trial on real repos first. Until then it stays off by default: [Automatic delivery](guides/automatic-delivery.md).
+- **Workers on macOS.** The sandbox uses tools that exist only on Linux, so macOS needs another solution.
+
+## Not planned
+
+- **A hosted service.** BRT runs on your own machines.
+
+## Have a say
+
+Do you miss something, or is one of these important for you? Open an issue with the form [I tried BRT](https://github.com/dcbert/brt-orchestrator/issues/new/choose) and tell us what you want to do. This helps us to choose the order.

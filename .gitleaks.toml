@@ -1,0 +1,18 @@
+# Settings of gitleaks: `docker run --rm -v "$PWD:/src:ro" ghcr.io/gitleaks/gitleaks:latest dir /src --redact=100`
+# These tests need text that looks like a credential. Every value in them is invented or a published example.
+# A token with the shape of a real service is built from parts, so that no scanner stops a push.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Tests of the redaction and of the checks for credentials"
+paths = [
+  '''packages/protocol/src/runs/credentials\.test\.ts$''',
+  '''packages/protocol/src/wire/secrets-time\.test\.ts$''',
+  '''packages/runner/src/session/(?:hook-listener|redact)\.test\.ts$''',
+  '''packages/server/src/http/server(?:-process)?\.test\.ts$''',
+  '''packages/server/src/mcp/answer-text\.test\.ts$''',
+  '''packages/web/src/pipeline/whole-file\.test\.ts$''',
+  '''packages/web/src/ui/fleet/Fleet\.test\.tsx$''',
+]

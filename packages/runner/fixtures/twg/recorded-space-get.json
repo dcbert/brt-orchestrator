@@ -1,0 +1,28 @@
+{
+  "apiVersion": "v2",
+  "command": "jira.space.get",
+  "request": {
+    "site": "example.atlassian.net",
+    "projectIdOrKey": "PROJ"
+  },
+  "data": [
+    {
+      "id": "50001",
+      "key": "PROJ",
+      "name": "Example project",
+      "projectTypeKey": "software"
+    }
+  ],
+  "meta": {
+    "resourceClass": "entity",
+    "sourceMode": "native",
+    "resourceType": "jira.space",
+    "backend": "agg",
+    "meta": {
+      "resourceClass": "entity",
+      "sourceMode": "rest",
+      "apiVersion": "rest-v3",
+      "resourceType": "jira.space"
+    }
+  }
+}

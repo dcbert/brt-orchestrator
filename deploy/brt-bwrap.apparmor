@@ -1,0 +1,23 @@
+# AppArmor profile for a worker without Docker on Ubuntu. Ubuntu's own profile for /usr/bin/bwrap takes away the
+# capabilities inside the sandbox that Claude Code's sandbox needs for its next step, so every command of a session fails.
+# This profile belongs to deploy/brt-bwrap only, which starts the same program. The rule of Ubuntu for all other
+# programs stays on. The steps are in docs/guides/add-a-worker.md, "Ubuntu".
+abi <abi/4.0>,
+include <tunables/global>
+
+profile brt-bwrap /usr/local/bin/bwrap flags=(attach_disconnected,mediate_deleted) {
+  allow capability,
+  allow file rwlkm /{**,},
+  allow network,
+  allow unix,
+  allow ptrace,
+  allow signal,
+  allow mqueue,
+  allow io_uring,
+  allow userns,
+  allow mount,
+  allow umount,
+  allow pivot_root,
+  allow dbus,
+  allow ix /**,
+}

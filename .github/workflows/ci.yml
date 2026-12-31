@@ -1,0 +1,338 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # By hand: also the job for the lowest Node version.
+  workflow_dispatch:
+
+permissions: {}
+
+# A new commit on a pull request cancels the run of the commit before it. Runs on main are never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# runs-on: every job runs on a machine of GitHub, never on one of a maintainer, because a pull request can run any code
+# there. docs/development/public-repo.md has the reasons, and what no workflow file can prevent.
+jobs:
+  check:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # One version on every machine: a pinned binary with its sha256, not the package of the machine.
+      - name: shellcheck
+        run: |
+          set -euo pipefail
+          version=0.12.0
+          archive="shellcheck-v${version}.linux.x86_64.tar.xz"
+          sha=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+          url="https://github.com/koalaman/shellcheck/releases/download/v${version}/${archive}"
+          dest="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/shellcheck-v${version}"
+          mkdir -p "$dest"
+          curl -fsSL "$url" -o "$dest/$archive"
+          echo "${sha}  $dest/$archive" | sha256sum -c -
+          tar -xJf "$dest/$archive" -C "$dest"
+          mapfile -d '' scripts < <(find deploy -name '*.sh' -print0)
+          (( ${#scripts[@]} > 0 ))
+          "$dest/shellcheck-v${version}/shellcheck" "${scripts[@]}"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - run: npm ci
+      - name: Sandbox tools on a machine of GitHub
+        if: runner.environment == 'github-hosted'
+        run: bash scripts/ci-hosted-sandbox.sh
+      # `npm run check` with its parts side by side, and with the git version of the runner image.
+      - name: Lint, types and tests
+        run: |
+          set -uo pipefail
+          logs="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+          npm run lint >"$logs/lint.log" 2>&1 & lint=$!
+          npm run typecheck >"$logs/typecheck.log" 2>&1 & typecheck=$!
+          failed=()
+          bash scripts/ci-debian-git.sh || failed+=(test)
+          wait "$lint" || failed+=(lint)
+          wait "$typecheck" || failed+=(typecheck)
+          if (( ${#failed[@]} > 0 )); then echo "failed: ${failed[*]}" >&2; exit 1; fi
+      - name: Output of lint and types
+        if: always()
+        run: for part in lint typecheck; do cat "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/$part.log" || true; done
+
+  # The full suite with the lowest Node in engines of package.json, whose node:sqlite and SQLite (3.50.2) differ from
+  # those of the images. Only by hand: the images are what we ship, and they have one Node version.
+  node-lowest:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.18.0
+          package-manager-cache: false
+      - run: npm ci
+      - name: Sandbox tools on a machine of GitHub
+        if: runner.environment == 'github-hosted'
+        run: bash scripts/ci-hosted-sandbox.sh
+      - run: bash scripts/ci-debian-git.sh
+
+  # Builds the runner image, runs the preflight, and runs the ticket.*.test.ts files inside it. Then builds and starts the
+  # server image, and compose.yaml with both.
+  # The machine is new for each run, so there is no layer cache: git and bubblewrap are built each time.
+  runner-image:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      IMAGE: brt-runner:ci-${{ github.run_id }}-${{ github.run_attempt }}
+      SERVER_IMAGE: brt-server:ci-${{ github.run_id }}-${{ github.run_attempt }}
+      # Containers and volumes of this job start with this name, so the last step can remove them after a cancel.
+      NAME: brt-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: AppArmor profile
+        run: |
+          set -euo pipefail
+          if grep -qi apparmor <<<"$(docker info 2>/dev/null || true)"; then
+            if sudo -n apparmor_parser -r -W deploy/brt-runner.apparmor; then
+              echo "BRT_APPARMOR_OPT=apparmor=brt-runner" >> "$GITHUB_ENV"
+              echo "Loaded deploy/brt-runner.apparmor"
+            elif sudo -n true && command -v apparmor_parser >/dev/null; then
+              echo "apparmor_parser rejected deploy/brt-runner.apparmor" >&2
+              exit 1
+            else
+              echo "AppArmor is on and the profile could not be loaded (no passwordless sudo)."
+              echo "docker-default denies mount, so this job uses apparmor=unconfined."
+              echo "deploy/brt-runner.apparmor was not applied. It is unverified on this host."
+              echo "BRT_APPARMOR_OPT=apparmor=unconfined" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "No AppArmor in docker info. deploy/brt-runner.apparmor is not applied."
+            echo "BRT_APPARMOR_OPT=" >> "$GITHUB_ENV"
+          fi
+      - name: Build the runner image
+        run: DOCKER_BUILDKIT=1 docker build -f deploy/Dockerfile.runner -t "$IMAGE" .
+      - name: Preflight names a missing git identity
+        run: |
+          set -euo pipefail
+          opts=(
+            --security-opt "seccomp=${GITHUB_WORKSPACE}/deploy/runner.seccomp.json"
+            --security-opt systempaths=unconfined
+          )
+          if [[ -n "${BRT_APPARMOR_OPT:-}" ]]; then opts+=(--security-opt "$BRT_APPARMOR_OPT"); fi
+          set +e
+          out="$(docker run --rm "${opts[@]}" "$IMAGE" doctor 2>&1)"
+          rc=$?
+          set -e
+          printf '%s\n' "$out"
+          test "$rc" -eq 1
+          grep -q "Claude Code has no login" <<<"$out"
+          grep -q "no git identity" <<<"$out"
+          grep -q "SKIPPED tracker" <<<"$out"
+          grep -q "takes no run" <<<"$out"
+      - name: Preflight passes when the git identity is in the environment
+        run: |
+          set -euo pipefail
+          opts=(
+            --security-opt "seccomp=${GITHUB_WORKSPACE}/deploy/runner.seccomp.json"
+            --security-opt systempaths=unconfined
+            -e GIT_AUTHOR_NAME=CI
+            -e GIT_AUTHOR_EMAIL=ci@example.invalid
+            -e GIT_COMMITTER_NAME=CI
+            -e GIT_COMMITTER_EMAIL=ci@example.invalid
+          )
+          if [[ -n "${BRT_APPARMOR_OPT:-}" ]]; then opts+=(--security-opt "$BRT_APPARMOR_OPT"); fi
+          # Claude Code has no login and there is no repo, so doctor still exits 1. The git line is what changes.
+          set +e
+          out="$(docker run --rm "${opts[@]}" "$IMAGE" doctor 2>&1)"
+          rc=$?
+          set -e
+          printf '%s\n' "$out"
+          test "$rc" -eq 1
+          grep -q "git has a user name" <<<"$out"
+          grep -q "SKIPPED tracker" <<<"$out"
+          grep -q "Claude Code has no login" <<<"$out"
+          grep -q "takes no run" <<<"$out"
+      - name: The runner starts with the gate sandbox and the session sandbox
+        run: |
+          set -euo pipefail
+          vol="$NAME-start"
+          name="$NAME-start"
+          docker volume rm "$vol" >/dev/null 2>&1 || true
+          docker volume create "$vol" >/dev/null
+          docker rm -f "$name" >/dev/null 2>&1 || true
+          opts=(
+            --security-opt "seccomp=${GITHUB_WORKSPACE}/deploy/runner.seccomp.json"
+            --security-opt systempaths=unconfined
+          )
+          if [[ -n "${BRT_APPARMOR_OPT:-}" ]]; then opts+=(--security-opt "$BRT_APPARMOR_OPT"); fi
+          docker run -d --name "$name" "${opts[@]}" \
+            -e BRT_SERVER_URL=ws://127.0.0.1:7400 \
+            -e BRT_RUNNER_TOKEN=ci-not-a-real-token \
+            -e BRT_MACHINE_ID=ci-worker \
+            -e GIT_AUTHOR_NAME=CI \
+            -e GIT_AUTHOR_EMAIL=ci@example.invalid \
+            -e GIT_COMMITTER_NAME=CI \
+            -e GIT_COMMITTER_EMAIL=ci@example.invalid \
+            -v "$vol:/var/lib/brt" \
+            "$IMAGE"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true; docker volume rm "$vol" >/dev/null 2>&1 || true' EXIT
+          ok=0
+          logs=""
+          for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+            logs="$(docker logs "$name" 2>&1 || true)"
+            if grep -q "preflight" <<<"$logs"; then
+              ok=1
+              break
+            fi
+            if [[ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null || echo false)" != "true" ]]; then
+              printf '%s\n' "$logs"
+              echo "the runner exited before the preflight" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          printf '%s\n' "$logs"
+          test "$ok" -eq 1
+          grep -q "gates on" <<<"$logs"
+          grep -q "sessions on" <<<"$logs"
+          grep -q "preflight" <<<"$logs"
+          if grep -q "cannot be overlaid" <<<"$logs"; then
+            echo "the cache overlay did not work; the home directory must not be overlayfs" >&2
+            exit 1
+          fi
+      - name: Ticket tests inside the image
+        run: |
+          set -euo pipefail
+          opts=(
+            --security-opt "seccomp=${GITHUB_WORKSPACE}/deploy/runner.seccomp.json"
+            --security-opt systempaths=unconfined
+          )
+          if [[ -n "${BRT_APPARMOR_OPT:-}" ]]; then opts+=(--security-opt "$BRT_APPARMOR_OPT"); fi
+          # npm ci as root, then give the tree back to the job user so the workspace can be deleted.
+          docker run --rm --name "$NAME-npm" --user root --entrypoint bash \
+            -v "${GITHUB_WORKSPACE}:/src" -w /src \
+            -e NODE_ENV=development \
+            "$IMAGE" \
+            -c "npm ci --include=dev --no-audit --no-fund && chown -R $(id -u):$(id -g) /src/node_modules"
+          vol="$NAME-ticket"
+          docker volume rm "$vol" >/dev/null 2>&1 || true
+          docker volume create "$vol" >/dev/null
+          trap 'docker volume rm "$vol" >/dev/null 2>&1 || true' EXIT
+          # Vitest writes a file beside vitest.config.ts, so the tests run as the job user, who owns the checkout.
+          # A new volume is owned by root until this chown.
+          job_uid="$(id -u)"
+          job_gid="$(id -g)"
+          docker run --rm --user root --entrypoint bash -v "$vol:/work" "$IMAGE" \
+            -c "mkdir -p /work/home /work/tmp /work/npm && chown -R ${job_uid}:${job_gid} /work"
+          # The end of a gate waits until the disk under its cache overlay has written everything, also the data of other
+          # jobs, so the test folders are in memory. The step before this one checks an overlay on a volume.
+          docker run --rm --name "$NAME-ticket" --user "${job_uid}:${job_gid}" "${opts[@]}" \
+            --entrypoint bash \
+            -v "${GITHUB_WORKSPACE}:/src" -w /src \
+            -v "$vol:/work" \
+            --tmpfs /work/tmp:exec,mode=1777 \
+            -e HOME=/work/home \
+            -e TMPDIR=/work/tmp \
+            -e BRT_TEST_REQUIRE_SANDBOX=1 \
+            -e NODE_ENV=development \
+            -e npm_config_cache=/work/npm \
+            -e GIT_AUTHOR_NAME=CI \
+            -e GIT_AUTHOR_EMAIL=ci@example.invalid \
+            -e GIT_COMMITTER_NAME=CI \
+            -e GIT_COMMITTER_EMAIL=ci@example.invalid \
+            "$IMAGE" \
+            -c 'shopt -s globstar failglob; mkdir -p "$HOME" "$TMPDIR" /work/npm && npx vitest run packages/runner/src/**/ticket.*.test.ts'
+      - name: The server image starts and answers
+        run: |
+          set -euo pipefail
+          image="$SERVER_IMAGE"
+          name="$NAME-server"
+          DOCKER_BUILDKIT=1 docker build -f deploy/Dockerfile -t "$image" .
+          docker run -d --name "$name" "$image" >/dev/null
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          ask='const get = (path) => fetch("http://127.0.0.1:7400" + path).then((r) => (r.ok ? r.text() : Promise.reject(new Error(path + " " + r.status))));
+            Promise.all([get("/api/health"), get("/")]).then(([health, page]) => process.exit(JSON.parse(health).ok === true && page.includes("id=\"root\"") ? 0 : 1), () => process.exit(1));'
+          for _ in $(seq 30); do
+            if docker exec "$name" node -e "$ask" 2>/dev/null; then exit 0; fi
+            sleep 1
+          done
+          docker logs "$name" 2>&1 | grep -v "login token" || true
+          echo "the server image did not answer" >&2
+          exit 1
+      # compose.yaml from nothing: the host check passes, the server enrols the worker and the worker connects. Own
+      # project and image names, and a free port, so nothing on the machine is touched.
+      - name: The compose file starts a server and an enrolled worker
+        run: |
+          set -euo pipefail
+          if grep -qi podman <<<"$(docker version 2>/dev/null || true)" || ! docker compose version >/dev/null 2>&1; then
+            echo "No Docker Compose on Docker Engine here: compose.yaml is not tested on this machine."
+            exit 0
+          fi
+          override="${RUNNER_TEMP:-/tmp}/$NAME.compose.yaml"
+          printf 'services:\n  volume-owner:\n    image: %s\n  orchestrator:\n    image: %s\n  worker:\n    image: %s\n' "$SERVER_IMAGE" "$SERVER_IMAGE" "$IMAGE" > "$override"
+          # The job could not load the AppArmor profile, so the worker runs without it, as in the steps above.
+          if [[ "${BRT_APPARMOR_OPT:-}" == apparmor=unconfined ]]; then
+            printf '    security_opt: !override ["seccomp:deploy/runner.seccomp.json", "systempaths=unconfined", "apparmor=unconfined"]\n' >> "$override"
+          fi
+          export COMPOSE_PROJECT_NAME="$NAME" COMPOSE_FILE="$GITHUB_WORKSPACE/compose.yaml:$override" BRT_PUBLISH=127.0.0.1:
+          trap 'docker compose down -v >/dev/null 2>&1 || true; rm -f "$override"' EXIT
+          deploy/check-host.sh
+          docker compose up -d --no-build
+          for _ in $(seq 60); do
+            logs="$(docker compose logs worker 2>&1)"
+            if grep -q "connected to ws://orchestrator:7400" <<<"$logs" && grep -q "preflight" <<<"$logs"; then break; fi
+            sleep 1
+          done
+          docker compose logs worker
+          grep -q "BRT runner local-worker:" <<<"$logs"
+          grep -q "connected to ws://orchestrator:7400" <<<"$logs"
+          if grep -q "HTTP 401" <<<"$logs"; then exit 1; fi
+          grep -q "local-worker.*own token" <<<"$(docker compose exec -T orchestrator node packages/server/src/main.ts machines)"
+          docker compose restart
+          sleep 5
+          grep -q "the local worker local-worker is enrolled already" <<<"$(docker compose logs orchestrator)"
+          # Volumes as an older version left them, owned by 1000: the next start takes them over.
+          docker compose down
+          docker compose run --rm --no-deps -T volume-owner 1000
+          docker compose up -d --no-build
+          owners="$(docker compose exec -T orchestrator stat -c %u /data/orchestrator.sqlite /enrol/brt-runner.env)"
+          [[ "$owners" == $'61000\n61000' ]] || { echo "owners after the start: $owners" >&2; exit 1; }
+          grep -q "the local worker local-worker is enrolled already" <<<"$(docker compose logs orchestrator)"
+      # A cancelled job can leave a container running and files of root in the workspace, and the next checkout would fail.
+      # Docker follows the digest and not the tag, so only the images themselves show their version.
+      - name: Both images have the Node version of the check job
+        run: |
+          set -euo pipefail
+          want="v$(sed -n 's/^ *node-version: //p' .github/workflows/ci.yml | head -n 1)"
+          for image in "$IMAGE" "$SERVER_IMAGE"; do
+            have="$(docker run --rm --name "$NAME-version" --entrypoint node "$image" --version)"
+            echo "$image: $have"
+            [[ "$have" == "$want" ]] || { echo "expected $want" >&2; exit 1; }
+          done
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f "$NAME-start" "$NAME-npm" "$NAME-ticket" "$NAME-server" "$NAME-version" >/dev/null 2>&1 || true
+          docker compose -p "$NAME" -f compose.yaml down -v >/dev/null 2>&1 || true
+          docker image rm "$SERVER_IMAGE" >/dev/null 2>&1 || true
+          docker volume rm "$NAME-start" "$NAME-ticket" >/dev/null 2>&1 || true
+          if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+            docker run --rm --user root --entrypoint chown -v "${GITHUB_WORKSPACE}:/src" "$IMAGE" -R "$(id -u):$(id -g)" /src
+            docker image rm "$IMAGE" >/dev/null
+          fi

@@ -1,0 +1,123 @@
+{
+  "apiVersion": "v2",
+  "command": "jira.workitem.comment.create",
+  "request": {
+    "site": "example.atlassian.net",
+    "issueId": "PROJ-4"
+  },
+  "data": {
+    "self": "https://api.atlassian.com/ex/jira/00000000-0000-4000-8000-000000000000/rest/api/3/issue/50013/comment/50000",
+    "id": "50000",
+    "author": {
+      "self": "https://api.atlassian.com/ex/jira/00000000-0000-4000-8000-000000000000/rest/api/3/user?accountId=712020:00000000-0000-4000-8000-000000000001",
+      "accountId": "712020:00000000-0000-4000-8000-000000000001",
+      "emailAddress": "ana@example.com",
+      "displayName": "Ana Example",
+      "active": true,
+      "timeZone": "Etc/UTC",
+      "accountType": "atlassian"
+    },
+    "body": {
+      "type": "doc",
+      "version": 1,
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Test "
+            },
+            {
+              "type": "text",
+              "text": "bold",
+              "marks": [
+                {
+                  "type": "strong"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "text": "pull request",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://github.com/o/r/pull/1"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "bulletList",
+          "content": [
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "one"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "two",
+                      "marks": [
+                        {
+                          "type": "code"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "updateAuthor": {
+      "self": "https://api.atlassian.com/ex/jira/00000000-0000-4000-8000-000000000000/rest/api/3/user?accountId=712020:00000000-0000-4000-8000-000000000001",
+      "accountId": "712020:00000000-0000-4000-8000-000000000001",
+      "emailAddress": "ana@example.com",
+      "displayName": "Ana Example",
+      "active": true,
+      "timeZone": "Etc/UTC",
+      "accountType": "atlassian"
+    },
+    "created": "2026-12-28T17:10:46.549+0100",
+    "updated": "2026-12-28T17:10:46.549+0100",
+    "jsdPublic": true
+  },
+  "meta": {
+    "resourceClass": "entity",
+    "sourceMode": "native",
+    "resourceType": "jira.comment",
+    "backend": "agg",
+    "meta": {
+      "resourceClass": "entity",
+      "sourceMode": "rest",
+      "apiVersion": "rest-v3",
+      "resourceType": "jira.comment"
+    }
+  }
+}

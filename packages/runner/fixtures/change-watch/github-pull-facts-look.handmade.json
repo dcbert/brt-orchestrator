@@ -1,0 +1,31 @@
+{
+  "comments": 3,
+  "mergeable": "CONFLICTING",
+  "reviews": [
+    {
+      "author": "user-1",
+      "state": "CHANGES_REQUESTED",
+      "submittedAt": "2026-12-24T10:00:00Z"
+    },
+    {
+      "author": "user-2",
+      "state": "APPROVED",
+      "submittedAt": "2026-12-24T10:00:00Z"
+    },
+    {
+      "author": "user-2",
+      "state": "CHANGES_REQUESTED",
+      "submittedAt": "2026-12-24T11:00:00Z"
+    },
+    {
+      "author": "user-1",
+      "state": "COMMENTED",
+      "submittedAt": "2026-12-24T12:00:00Z"
+    },
+    {
+      "author": "user-3",
+      "state": "DISMISSED",
+      "submittedAt": "2026-12-24T12:00:00Z"
+    }
+  ]
+}

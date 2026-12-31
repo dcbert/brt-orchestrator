@@ -1,0 +1,18 @@
+[
+  {
+    "number": 7,
+    "url": "https://github.com/owner/repo/pull/7",
+    "state": "OPEN",
+    "isDraft": false,
+    "headRefName": "feat/GH-12",
+    "headRefOid": "2222222222222222222222222222222222222222",
+    "headRepositoryOwner": { "id": "MDQ6VXNlcjE=", "login": "owner" },
+    "isCrossRepository": false,
+    "baseRefName": "main",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "CLEAN",
+    "reviewDecision": "",
+    "mergeCommit": null,
+    "autoMergeRequest": null
+  }
+]

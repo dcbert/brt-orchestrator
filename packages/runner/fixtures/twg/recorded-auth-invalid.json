@@ -1,0 +1,18 @@
+{
+  "ok": false,
+  "error": {
+    "code": "AUTH_INVALID",
+    "kind": "twg",
+    "mode": "classic",
+    "statusCode": 401,
+    "message": "Authentication failed.",
+    "summary": "Your TWG token is invalid or expired. Run `twg login --force` to re-authenticate.",
+    "remediation": {
+      "command": "twg login --force",
+      "env": [
+        "TWG_TOKEN",
+        "TWG_USER"
+      ]
+    }
+  }
+}

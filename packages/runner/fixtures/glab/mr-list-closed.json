@@ -1,0 +1,137 @@
+[
+ {
+  "id": 587555024,
+  "iid": 4736,
+  "target_branch": "main",
+  "source_branch": "bump-golangci-lint-2.16.0",
+  "project_id": 34675721,
+  "title": "chore(deps): bump golangci-lint to v2.16.0",
+  "state": "closed",
+  "imported": false,
+  "imported_from": "none",
+  "created_at": "2026-12-13T22:43:30.381Z",
+  "updated_at": "2026-12-14T01:26:54.14Z",
+  "upvotes": 0,
+  "downvotes": 0,
+  "author": {
+   "id": 1,
+   "username": "user",
+   "name": "User",
+   "state": "active",
+   "created_at": null,
+   "avatar_url": "",
+   "web_url": "https://gitlab.com/user"
+  },
+  "assignee": {
+   "id": 1,
+   "username": "user",
+   "name": "User",
+   "state": "active",
+   "created_at": null,
+   "avatar_url": "",
+   "web_url": "https://gitlab.com/user"
+  },
+  "assignees": [
+   {
+    "id": 1,
+    "username": "user",
+    "name": "User",
+    "state": "active",
+    "created_at": null,
+    "avatar_url": "",
+    "web_url": "https://gitlab.com/user"
+   }
+  ],
+  "reviewers": [
+   {
+    "id": 1,
+    "username": "user",
+    "name": "User",
+    "state": "active",
+    "created_at": null,
+    "avatar_url": "",
+    "web_url": "https://gitlab.com/user"
+   }
+  ],
+  "source_project_id": 34675721,
+  "target_project_id": 34675721,
+  "labels": [
+   "category:gitlab cli",
+   "deps-risk::medium",
+   "devops::ai clients",
+   "gitlab-bot::category::project-rules",
+   "gitlab-bot::manual-approve",
+   "gitlab-bot::risk::medium",
+   "group::developer clients",
+   "maintenance::dependency",
+   "section::ai",
+   "specs-risk::low",
+   "tooling-risk::medium",
+   "type::maintenance"
+  ],
+  "label_details": null,
+  "description": "",
+  "draft": false,
+  "milestone": {
+   "id": 7324679,
+   "iid": 146,
+   "group_id": 9970,
+   "project_id": 0,
+   "title": "19.8",
+   "description": "",
+   "start_date": "2026-12-12",
+   "due_date": "2027-01-08",
+   "state": "active",
+   "web_url": "https://gitlab.com/groups/gitlab-org/-/milestones/146",
+   "updated_at": "2026-03-03T23:00:08.47Z",
+   "created_at": "2026-03-03T23:00:08.47Z",
+   "expired": false
+  },
+  "merge_when_pipeline_succeeds": false,
+  "detailed_merge_status": "not_open",
+  "merge_user": null,
+  "merged_at": null,
+  "merge_after": null,
+  "prepared_at": "2026-12-13T22:43:33.989Z",
+  "closed_by": {
+   "id": 1,
+   "username": "user",
+   "name": "User",
+   "state": "active",
+   "created_at": null,
+   "avatar_url": "",
+   "web_url": "https://gitlab.com/user"
+  },
+  "closed_at": "2026-12-14T01:26:53.847Z",
+  "sha": "4c0c66ae46871ea780edddbe0b07e045fd22ad19",
+  "merge_commit_sha": "",
+  "squash_commit_sha": "",
+  "user_notes_count": 3,
+  "should_remove_source_branch": false,
+  "force_remove_source_branch": true,
+  "allow_collaboration": false,
+  "allow_maintainer_to_push": false,
+  "web_url": "https://gitlab.com/gitlab-org/cli/-/merge_requests/4736",
+  "references": {
+   "short": "!4736",
+   "relative": "!4736",
+   "full": "gitlab-org/cli!4736"
+  },
+  "discussion_locked": false,
+  "time_stats": {
+   "human_time_estimate": "",
+   "human_total_time_spent": "",
+   "time_estimate": 0,
+   "total_time_spent": 0
+  },
+  "squash": true,
+  "squash_on_merge": true,
+  "task_completion_status": {
+   "count": 0,
+   "completed_count": 0
+  },
+  "has_conflicts": false,
+  "blocking_discussions_resolved": true,
+  "merged_by": null
+ }
+]

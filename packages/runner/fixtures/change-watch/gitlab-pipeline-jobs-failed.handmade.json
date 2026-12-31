@@ -1,0 +1,44 @@
+[
+  {
+    "id": 1,
+    "name": "unit tests",
+    "stage": "test",
+    "status": "failed",
+    "allow_failure": false,
+    "ref": "feature/x",
+    "web_url": "https://gitlab.com/group/repo/-/jobs/1",
+    "pipeline": {
+      "id": 71,
+      "project_id": 1,
+      "status": "failed"
+    }
+  },
+  {
+    "id": 2,
+    "name": "lint",
+    "stage": "test",
+    "status": "success",
+    "allow_failure": false,
+    "ref": "feature/x",
+    "web_url": "https://gitlab.com/group/repo/-/jobs/2",
+    "pipeline": {
+      "id": 71,
+      "project_id": 1,
+      "status": "failed"
+    }
+  },
+  {
+    "id": 3,
+    "name": "audit",
+    "stage": "test",
+    "status": "failed",
+    "allow_failure": true,
+    "ref": "feature/x",
+    "web_url": "https://gitlab.com/group/repo/-/jobs/3",
+    "pipeline": {
+      "id": 71,
+      "project_id": 1,
+      "status": "failed"
+    }
+  }
+]

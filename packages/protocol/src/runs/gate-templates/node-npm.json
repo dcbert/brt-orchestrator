@@ -1,0 +1,8 @@
+{
+  "setup": [{ "cmd": "npm ci --no-audit --no-fund" }],
+  "gates": [
+    { "id": "build", "cmd": "npm run build" },
+    { "id": "lint", "cmd": "npm run lint" },
+    { "id": "test", "cmd": "npm test" }
+  ]
+}

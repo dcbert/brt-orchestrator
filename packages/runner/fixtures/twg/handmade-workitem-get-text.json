@@ -1,0 +1,18 @@
+{
+  "ok": true,
+  "data": {
+    "items": [
+      {
+        "input": "PROJ-125",
+        "ok": true,
+        "data": {
+          "key": "PROJ-125",
+          "summary": "Rename the export button",
+          "status": { "name": "To Do" },
+          "url": "https://example.atlassian.net/browse/PROJ-125",
+          "fields": { "description": "Call it Save as CSV.\nNothing else changes.", "labels": [] }
+        }
+      }
+    ]
+  }
+}

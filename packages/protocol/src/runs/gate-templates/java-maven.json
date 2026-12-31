@@ -1,0 +1,4 @@
+{
+  "setup": [{ "cmd": "mvn -B -q -Dmaven.repo.local=\"$HOME/.cache/maven-repository\" -Dmaven.test.failure.ignore=true verify" }],
+  "gates": [{ "id": "verify", "cmd": "mvn -B -o -Dmaven.repo.local=\"$HOME/.cache/maven-repository\" verify", "timeout_ms": 1800000 }]
+}

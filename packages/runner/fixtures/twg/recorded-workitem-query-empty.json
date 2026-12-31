@@ -1,0 +1,27 @@
+{
+  "apiVersion": "v2",
+  "command": "jira.workitem.query",
+  "request": {
+    "jql": "project = \"NOPE\" AND labels = \"brt-test\" AND statusCategory != Done ORDER BY created ASC",
+    "site": "example.atlassian.net",
+    "maxResults": 100,
+    "fields": [
+      "created"
+    ]
+  },
+  "data": {
+    "issues": []
+  },
+  "meta": {
+    "resourceClass": "entity",
+    "sourceMode": "native",
+    "resourceType": "jira.workitem",
+    "backend": "agg",
+    "meta": {
+      "resourceClass": "entity",
+      "sourceMode": "rest",
+      "apiVersion": "rest-v3",
+      "resourceType": "jira.workitem"
+    }
+  }
+}
