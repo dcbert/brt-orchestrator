@@ -19,7 +19,7 @@ The first version with a number, and the first public one. It is a **beta**: an 
 **What it does not do**
 
 - It does not promise correct code. Passing tests prove only what the tests test, and a repo without checks is not tested at all.
-- It works only with Claude, and only on Linux. macOS and Windows (Docker Desktop) are not supported.
+- It works only with Claude. It is made for Linux; Docker Desktop on a Mac or on Windows is [experimental](guides/docker.md#docker-desktop-on-a-mac-or-on-windows).
 - It has no roles, no company sign-in and no hosted service.
 - Tickets and merge requests on GitLab are not ready: they were never tried on a real GitLab. A [typed task](guides/typed-task.md) works on a repo from there.
 
@@ -42,7 +42,7 @@ Then open http://127.0.0.1:7400. The [quick start](guides/quick-start.md) explai
 
 - [Automatic delivery](guides/automatic-delivery.md#what-stays-a-risk) is experimental and off by default: BRT only records what it would have done. There was no long trial on a real repo.
 - The isolation is not complete: the server trusts what a worker reports, and code under test can reach the public internet. The [security model](reference/security.md) lists every open point.
-- The Docker install was tested on amd64, not on arm64.
+- The Docker install was tested on Linux with amd64. On arm64 it was tried only on a Mac with Docker Desktop.
 - No image is published: Docker builds both images on your machine.
 - Costs are estimates, not a bill. You are responsible for the Claude login that you use: [Which Claude login you may use](guides/docker.md#which-claude-login-you-may-use).
 

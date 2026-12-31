@@ -28,7 +28,7 @@ BRT Orchestrator (short: BRT) makes this work smaller. It does not remove it. Yo
 **It is not for you, today, if** you:
 
 - have no tests;
-- need macOS, Windows or models other than Claude;
+- need models other than Claude, or a worker that runs directly on macOS or Windows, without Docker;
 - need roles, company sign-in or a hosted service;
 - need tickets or merge requests on GitLab. They are not ready: they were never tried on a real GitLab. A [typed task](docs/guides/typed-task.md) works on a repo from GitLab, another git host or a folder of your computer: you take the change home as a file. Jira tickets work with code on GitHub, tested on Jira Cloud.
 
@@ -44,7 +44,7 @@ BRT Orchestrator (short: BRT) makes this work smaller. It does not remove it. Yo
 - **Stability.** This is a beta, version 0.1.0. An upgrade can need manual steps.
 - **Safe automatic delivery.** It is experimental and off by default: BRT only records what it would have done. Switched on, it merges without a person.
 - **Complete isolation.** The [security page](docs/reference/security.md) lists open points. For example, the server trusts what a worker reports, and code under test can reach the public internet.
-- **Other systems.** Linux only. The Docker install was tested on amd64, not on arm64.
+- **Other systems.** BRT is made for Linux on amd64. Docker Desktop on a Mac with Apple Silicon and on Windows 11 is experimental: [what was tried](docs/guides/docker.md#docker-desktop-on-a-mac-or-on-windows).
 - **Exact cost.** Amounts are estimates, not a bill.
 
 [How BRT compares with other tools](docs/comparison.md), also when the answer is another tool. What we want to build next is in the [roadmap](docs/roadmap.md).
@@ -62,7 +62,7 @@ docker compose up -d --build
 docker compose logs orchestrator                      # the login token, at the first start
 ```
 
-Open http://127.0.0.1:7400, log in with the token and start a run. No GitHub login? Take the sample repo in the setup, [type a task](docs/guides/typed-task.md) and see the evaluation page. macOS and Windows (Docker Desktop) are not supported. From a Mac, [run BRT on a Linux server and open it through SSH](docs/guides/quick-start.md#from-a-mac-or-another-computer). A ticket run on one repo started on the page has [a cost limit of $10 by default](docs/guides/quick-start.md#what-a-run-uses).
+Open http://127.0.0.1:7400, log in with the token and start a run. No GitHub login? Take the sample repo in the setup, [type a task](docs/guides/typed-task.md) and see the evaluation page. On a Mac or on Windows, Docker Desktop is [experimental](docs/guides/docker.md#docker-desktop-on-a-mac-or-on-windows), or [run BRT on a Linux server and open it through SSH](docs/guides/quick-start.md#from-a-mac-or-another-computer). A ticket run on one repo started on the page has [a cost limit of $10 by default](docs/guides/quick-start.md#what-a-run-uses).
 
 The full steps, and the second way with Node and systemd, are in [docs/guides/quick-start.md](docs/guides/quick-start.md). Upgrade, backup and removal are in [docs/guides/docker.md](docs/guides/docker.md). A server and a worker on two machines, for a team: [docs/guides/team.md](docs/guides/team.md).
 

@@ -6,7 +6,7 @@ There are two ways. **Docker** is the main one: it needs no Node on the machine.
 
 ## With Docker
 
-You need Linux with [Docker Engine](https://docs.docker.com/engine/install/), its Compose and Buildx plugins, and [`git`](https://git-scm.com/downloads/linux) (`sudo apt install git` on Debian and Ubuntu, `sudo dnf install git` on Fedora). macOS and Windows (Docker Desktop) are not supported: they were not tested. From a Mac or another computer, install on a Linux server and [open the page through SSH](#from-a-mac-or-another-computer). Versions, limits and everything about operating this install are in [Install with Docker](docker.md).
+You need Linux with [Docker Engine](https://docs.docker.com/engine/install/), its Compose and Buildx plugins, and [`git`](https://git-scm.com/downloads/linux) (`sudo apt install git` on Debian and Ubuntu, `sudo dnf install git` on Fedora). On a Mac or on Windows, Docker Desktop is experimental: read [what was tried](docker.md#docker-desktop-on-a-mac-or-on-windows) first. The other way is to install on a Linux server and [open the page through SSH](#from-a-mac-or-another-computer). Versions, limits and everything about operating this install are in [Install with Docker](docker.md).
 
 **1. Get the code.**
 
@@ -75,7 +75,7 @@ A number next to **Fleet** means that a machine needs a look. Open the page to s
 
 ### From a Mac or another computer
 
-BRT runs on Linux, and you can use its page from any computer with `ssh`. Install it on a Linux server as above. Then run this on your computer, and keep it running:
+You can use the page of a BRT on a Linux server from any computer with `ssh`. Install it on a Linux server as above. Then run this on your computer, and keep it running:
 
 ```sh
 ssh -N -L 7400:127.0.0.1:7400 you@your-server

@@ -79,6 +79,22 @@ git -C ./brt-sample config user.email "you@example.com"
 
 A download can take some minutes over a slow link to the worker.
 
+### The sample repo on Windows
+
+With Docker Desktop on Windows, the first command of the page stops with "A required privilege is not held by the client": the copy has a symbolic link, and Windows does not let a normal user make one. Delete the half copy `brt-sample`. Then take the repo out as one file, in the folder of BRT:
+
+```sh
+docker compose exec worker git -C /var/lib/brt/workspace/brt-sample bundle create /var/lib/brt/brt-sample.bundle main
+docker compose cp worker:/var/lib/brt/brt-sample.bundle ../brt-sample.bundle
+cd ..
+git clone -b main brt-sample.bundle brt-sample
+cd brt-sample
+git switch -c <branch> <base commit>
+git am --keep-cr --whitespace=nowarn <full path of the downloaded file>
+```
+
+This was tested in PowerShell. In Git Bash, put `MSYS_NO_PATHCONV=1` before the two `docker` commands: without it, Git Bash changes the paths of the container.
+
 The file is at most 8 MiB. A larger change cannot be kept: discard the run and make the task smaller.
 
 ## How long the file is kept

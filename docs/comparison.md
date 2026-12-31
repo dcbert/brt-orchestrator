@@ -71,7 +71,8 @@ A strict CI with branch protection gives you part of what BRT does, with any of 
 
 ## What BRT cannot do
 
-- Run on macOS or Windows, or use models other than Claude.
+- Use models other than Claude.
+- Run directly on macOS or Windows. Docker Desktop is [experimental](guides/docker.md#docker-desktop-on-a-mac-or-on-windows).
 - Give people different rights: every login can do everything. There is no company sign-in.
 - Start work at the moment something happens, such as a failed CI job. A schedule can look for new GitHub issues with a label at set times.
 - Check a pull request that somebody else made.
