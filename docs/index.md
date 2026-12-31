@@ -46,7 +46,8 @@ hero:
 **Not today, if**
 
 - you have no tests;
-- you need macOS, Windows, models other than Claude, or tickets and merge requests on GitLab;
+- you need models other than Claude, or tickets and merge requests on GitLab;
+- you need more than a trial on a Mac or on Windows: [Docker Desktop is experimental](guides/docker.md#docker-desktop-on-a-mac-or-on-windows);
 - you need roles, company sign-in or a hosted service.
 
 [The full answer](is-brt-for-you.md), with what BRT promises and what it does not.

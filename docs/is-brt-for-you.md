@@ -9,7 +9,7 @@ BRT Orchestrator (short: BRT) makes this work smaller. It does not remove it. Yo
 **It is not for you, today, if** you:
 
 - have no tests;
-- need macOS, Windows or models other than Claude;
+- need models other than Claude, or a worker that runs directly on macOS or Windows, without Docker;
 - need roles, company sign-in or a hosted service;
 - need tickets or merge requests on GitLab. They are not ready: they were never tried on a real GitLab. A [typed task](guides/typed-task.md) works on a repo from GitLab, another git host or a folder of your computer: you take the change home as a file. Jira tickets work with code on GitHub, tested on Jira Cloud.
 
@@ -25,7 +25,7 @@ BRT Orchestrator (short: BRT) makes this work smaller. It does not remove it. Yo
 - **Stability.** This is a beta, version 0.1.0. An upgrade can need manual steps.
 - **Safe automatic delivery.** It is experimental and off by default: BRT only records what it would have done. Switched on, it merges without a person.
 - **Complete isolation.** The [security page](reference/security.md) lists open points. For example, the server trusts what a worker reports, and code under test can reach the public internet.
-- **Other systems.** Linux only. The Docker install was tested on amd64, not on arm64.
+- **Other systems.** BRT is made for Linux on amd64. Docker Desktop on a Mac with Apple Silicon and on Windows 11 is experimental: [what was tried](guides/docker.md#docker-desktop-on-a-mac-or-on-windows).
 - **Exact cost.** Amounts are estimates, not a bill.
 
 [How BRT compares with other tools](comparison.md), also when the answer is another tool. What we want to build next is in the [roadmap](roadmap.md).

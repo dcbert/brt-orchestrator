@@ -8,7 +8,7 @@ What we want to build after version 0.1.0. **This is a direction, not a promise:
 |---|---|
 | **A notice when an agent works very long** | An agent can work for hours in one turn, and today you see it only when you look at the run. BRT should tell you, and you decide whether it goes on. |
 | **Tickets and merge requests on GitLab** | The code is there, but it was never tried on a real GitLab. It needs that test, and the fixes that come out of it. Today a [typed task](guides/typed-task.md) works on a repo from GitLab. |
-| **Ready-made images, also for arm64** | Today Docker builds both images on your machine, and the install was tested only on amd64. |
+| **Ready-made images, also for arm64** | Today Docker builds both images on your machine, and on arm64 the install was tried only on a Mac with Docker Desktop. |
 
 ## Later
 
@@ -24,7 +24,7 @@ What we want to build after version 0.1.0. **This is a direction, not a promise:
 We do not know yet whether or how we will do these.
 
 - **Automatic delivery that is no longer experimental.** It needs a long trial on real repos first. Until then it stays off by default: [Automatic delivery](guides/automatic-delivery.md).
-- **Workers on macOS.** The sandbox uses tools that exist only on Linux, so macOS needs another solution.
+- **Workers on macOS without Docker.** The sandbox uses tools that exist only on Linux, so macOS needs another solution. With Docker Desktop the worker runs in a Linux container: [what was tried](guides/docker.md#docker-desktop-on-a-mac-or-on-windows).
 
 ## Not planned
 

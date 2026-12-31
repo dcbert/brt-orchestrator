@@ -784,6 +784,13 @@ esac`;
     expect(out.status).toBe(0);
   });
 
+  it("goes on with a note on Docker Desktop", () => {
+    const out = check({ INFO: "Docker Desktop [name=seccomp]" });
+    expect(out.stdout).toContain("Docker Desktop is experimental");
+    expect(out.stdout).toContain("This host is ready");
+    expect(out.status).toBe(0);
+  });
+
   it("names the host of a failed download, and keeps the whole output in a file", () => {
     const out = check({ BUILD_STATUS: "1", BUILD_SAYS: "#9 1.2 DOWNLOAD FAILED: git.tar.xz, from: one.example. Build again" });
     expect(out.stdout).toContain("git.tar.xz, from: one.example. Build again");
@@ -811,7 +818,6 @@ esac`;
     ["a daemon that does not answer", { ENGINE: "" }, "a Docker daemon that this user can reach"],
     ["an old Engine", { ENGINE: "20.10.5" }, "Docker Engine 24.0.0 or later"],
     ["an old Compose", { COMPOSE: "v2.5.0" }, "Docker Compose 2.20.0 or later"],
-    ["Docker Desktop", { INFO: "Docker Desktop [name=seccomp]" }, "Docker Desktop is not supported"],
   ])("names %s", (_what, env, message) => {
     const out = check(env);
     expect(out.stdout).toContain(message);

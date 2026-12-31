@@ -37,17 +37,13 @@ apparmor_fix=(
   "  sudo apparmor_parser -r -W /etc/apparmor.d/brt-runner"
 )
 
-if [[ "$(uname -s)" != Linux ]]; then
-  missing "Linux: macOS and Windows (Docker Desktop) are not supported"
-  finish
-fi
 if ! command -v docker >/dev/null; then
   missing "Docker Engine" "Install it: https://docs.docker.com/engine/install/"
   finish
 fi
 if ! engine="$(docker version --format '{{.Server.Version}}' 2>/dev/null)"; then
   missing "a Docker daemon that this user can reach" \
-    "Start it:        sudo systemctl enable --now docker" \
+    "Start it:        sudo systemctl enable --now docker   (Docker Desktop: open the app)" \
     "Allow this user: sudo usermod -aG docker \"\$USER\"   (then log in again, or run \"newgrp docker\" to go on in this shell; this group can become root on the host)"
   finish
 fi
@@ -69,8 +65,7 @@ if ! docker buildx version >/dev/null 2>&1; then
 fi
 info="$(docker info --format '{{.OperatingSystem}} {{.SecurityOptions}}' 2>/dev/null || true)"
 if [[ "$info" == *"Docker Desktop"* ]]; then
-  missing "Docker Engine on Linux: Docker Desktop is not supported (it was not tested)"
-  finish
+  note "Docker Desktop is experimental: docs/guides/docker.md says what was tried"
 fi
 [[ "$info" != *name=rootless* ]] || note "rootless Docker was not tested"
 

@@ -8,12 +8,26 @@ No image is published yet: Docker builds both images from your checkout.
 
 | Need | Detail |
 |---|---|
-| Linux | amd64. `compose.yaml` was tested on Arch Linux with Docker Engine 29.10 and Compose 5.8. On 30 December 2026 a person installed a release candidate of 0.1.0 on a clean Ubuntu 26.04 virtual machine, logged in to Claude for real, and took a typed task from the plan to the approval; a real GitHub login with a pull request was not tested there. On Fedora 44 it was tested only up to a first prompt run, with a scripted model in place of Claude. The sandbox of the worker image alone was also tested on Ubuntu 26.04 and on a host without AppArmor, see [runner-image.md](runner-image.md#what-the-host-must-allow). arm64 was not tested. |
+| Linux | amd64. `compose.yaml` was tested on Arch Linux with Docker Engine 29.10 and Compose 5.8. On 30 December 2026 a person installed a release candidate of 0.1.0 on a clean Ubuntu 26.04 virtual machine, logged in to Claude for real, and took a typed task from the plan to the approval; a real GitHub login with a pull request was not tested there. On Fedora 44 it was tested only up to a first prompt run, with a scripted model in place of Claude. The sandbox of the worker image alone was also tested on Ubuntu 26.04 and on a host without AppArmor, see [runner-image.md](runner-image.md#what-the-host-must-allow). arm64 was tried only on a Mac, see [below](#docker-desktop-on-a-mac-or-on-windows). |
 | [Docker Engine](https://docs.docker.com/engine/install/) 24.0 or later, Compose 2.20 or later, Buildx | These are the oldest versions that the host check accepts. Older versions than the tested ones above were not tried. |
 | [`git`](https://git-scm.com/downloads/linux) | To get the code. Node is not needed. |
 | Disk | About 5 GB for the images and the build cache, plus your repos and run folders. |
 
-**macOS and Windows (Docker Desktop) are not supported.** They were not tested. Rootless Docker was not tested. With SELinux in enforcing mode, Docker's own packages on Fedora 44 work as they are. Fedora's package `moby-engine` labels containers: the worker then needs `label=disable`, see [quick start](quick-start.md#with-docker) and [runner-image.md](runner-image.md#what-the-host-must-allow).
+Rootless Docker was not tested. With SELinux in enforcing mode, Docker's own packages on Fedora 44 work as they are. Fedora's package `moby-engine` labels containers: the worker then needs `label=disable`, see [quick start](quick-start.md#with-docker) and [runner-image.md](runner-image.md#what-the-host-must-allow).
+
+### Docker Desktop on a Mac or on Windows
+
+This is experimental. It was tried once on each system, on 31 December 2026, with a typed task on the sample repo:
+
+| System | What was tried |
+|---|---|
+| Mac with Apple Silicon (arm64), macOS 27.3, Docker Desktop 4.56 | Works: the build of both images, both sandboxes, and the task from the plan to the approval and the download of the change |
+| Windows 11 (amd64), Docker Desktop 4.103 with WSL 2, code in a Windows folder | Works: the host check in Git Bash, the build of both images, both sandboxes, and the task from the plan to the approval and the download of the change. The commands on the page that copy the sample repo out of the worker fail: use [these commands](typed-task.md#the-sample-repo-on-windows) |
+| Windows 11 (amd64), Docker Engine inside Ubuntu 26.04 on WSL 2, without Docker Desktop | Works: the host check, the build, both sandboxes, and the task up to the evaluation page. The page opens in the browser of Windows |
+
+Not tried: issues and pull requests on GitHub, repos other than the sample, Macs with Intel, and Docker Desktop with Hyper-V. A worker directly on macOS or Windows, without Docker, does not work: its sandbox needs Linux.
+
+On Windows, run `deploy/check-host.sh` in Git Bash, which comes with [Git for Windows](https://git-scm.com/downloads/win). The `docker compose` commands work in PowerShell too. The code must have the line endings of Linux. The repo sets this since 31 December 2026. If the build says `./download.sh: not found`, your copy is older: clone it again.
 
 ## The host check
 
@@ -144,7 +158,7 @@ Give several names in one line: `BRT_WORKER_TOOLS="go php"`. When the line is th
 | `java`, `java17` or `java25` | JDK 21, 17 or 25, and Maven 3.9 | about 0.6 GB | `java` only: a Maven build in the container, not in the gate sandbox |
 | `rust` | Rust 1.101 with Cargo, rustfmt, Clippy, and a C compiler | about 1.1 GB | yes, `cargo test` |
 
-Measured on amd64; arm64 was not tried. The image is built on your machine: BRT offers none to download. For another version or another tool, such as .NET, `pnpm` or a newer Python, build your own image: [Language stacks](runner-image.md#language-stacks).
+Measured on amd64. The image is built on your machine: BRT offers none to download. For another version or another tool, such as .NET, `pnpm` or a newer Python, build your own image: [Language stacks](runner-image.md#language-stacks).
 
 ## How the worker is enrolled
 

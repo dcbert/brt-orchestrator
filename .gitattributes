@@ -1,0 +1,2 @@
+# Git for Windows changes line endings by default, and scripts with CRLF do not start in the containers.
+* text=auto eol=lf
