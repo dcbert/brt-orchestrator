@@ -135,7 +135,7 @@ npm ci
 npm run check   # lint, typecheck, tests
 ```
 
-See [docs/development/contributing.md](docs/development/contributing.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) to report something or to send a change.
 
 To report a security problem, see [SECURITY.md](SECURITY.md).
 
