@@ -4,6 +4,8 @@ import { parseArgs } from "node:util";
 import { GATE_TEMPLATES, RepoGatesEntry, type RepoGatesInput, newRepoAliasProblem, newRepoCommand, newRepoProjectProblem, preflightStatus, allowInsecureWs, insecureWsNote, brtCommand, inCompose, newRepoReposLine, SAMPLE_REPO } from "@brt/protocol";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createAgentCheck } from "./agents/agent-check.ts";
+import { createAgentLauncher } from "./agents/agent-sandbox.ts";
 import { loadConfig, loadEnvFile, serverDatabase } from "./config.ts";
 import { doctorRunId, formatDoctorReport, removeDoctorRun, runDoctor } from "./setup/doctor.ts";
 import { initGates, planGates } from "./setup/gate-templates.ts";
@@ -267,6 +269,7 @@ try {
     database: serverDatabase(env),
     workspace_dirs: [kitRoot ?? "", ...repos.values()],
     home_read: [...settings.home_ro, ...settings.home_rw],
+    home_cache: settings.home_rw,
     ...netSocket,
   });
 } catch (err) {
@@ -298,6 +301,8 @@ if (proposed !== undefined && gatesInit !== undefined) {
     process.exit(0);
   }
 }
+const agentPlace = { sandbox, env, home: sandbox.context.home, state_dir: config.state_dir };
+const checkAgents = createAgentCheck(agentPlace);
 if (preflightOnly) {
   const report = await runPreflight({
     repos,
@@ -305,6 +310,7 @@ if (preflightOnly) {
     state_dir: config.state_dir,
     sandbox,
     tools: { gh: "gh", glab: "glab", twg: "twg" },
+    agents_check: checkAgents,
     timeout_ms: Math.min(config.fetch_timeout_ms, PREFLIGHT_TIMEOUT_MS),
     ...(config.preflight?.ticket !== undefined ? { ticket: config.preflight.ticket } : {}),
     ...(config.tracker !== undefined ? { tracker: config.tracker } : {}),
@@ -359,7 +365,21 @@ console.error(
     `env file ${envFile ?? "(none)"}, kit ${kitRoot ?? "(none)"}, state ${config.state_dir}`,
 );
 
-const runner = createRunner({ config, repos, kit_root: kitRoot, sandbox, setup_env: setupEnvNames });
+// Known before the first hello, which tells the server what this worker can run.
+let agents = await checkAgents();
+for (const agent of agents) console.error(`[info] ${agent.name}${agent.version !== undefined ? ` ${agent.version}` : ""}: ${agent.ready ? "ready" : (agent.problem ?? "not ready")}`);
+const runner = createRunner({
+  config,
+  repos,
+  kit_root: kitRoot,
+  sandbox,
+  setup_env: setupEnvNames,
+  agents: {
+    launch: createAgentLauncher({ ...agentPlace, log: (message) => console.error(`[warn] ${message}`) }),
+    list: () => agents,
+    check: async () => (agents = await checkAgents()),
+  },
+});
 runner.start();
 
 let stopping = false;

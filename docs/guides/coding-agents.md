@@ -65,7 +65,7 @@ grok login
 systemctl --user restart brt-runner.service
 ```
 
-The script installs the version that BRT was tried with, after a check of its checksum. An own install of Grok Build works only when its folder is on the `PATH` of the service. `install-runner.sh` writes your `PATH` of that moment into the unit, so run it again after you installed Grok Build in a new folder. An install of your own can also be newer than the one BRT was tried with.
+The script installs the version that BRT was tried with, after a check of its checksum. The runner looks for `grok` on the `PATH` of the service, then for `~/.grok/bin/grok`, where the installer of xAI puts it. For another place set `BRT_GROK_BIN` to the absolute path of the program. An install of your own can also be newer than the one BRT was tried with.
 
 ## Choose the agent
 

@@ -56,6 +56,7 @@ const SHUTDOWN_WAIT_MS = 5_000;
 // Deleting a spool file and starting it again costs several fsyncs, so a run at work keeps its file between two events.
 const SPOOL_DROP_MS = 2_000;
 const GATES_CHECK_MS = 15_000;
+const AGENTS_CHECK_MS = 60_000;
 export const STOP_INTERRUPT_WAIT_MS = 4_000;
 const bashTimeoutNote = (ms: number | null): string =>
   ms === null
@@ -97,6 +98,8 @@ export interface RunnerOptions {
     launch: LaunchAgent;
     // What the hello says of them. Read at each hello and before each start.
     list: () => readonly MachineAgent[];
+    // Looks again: every minute and with each preflight.
+    check?: () => Promise<readonly MachineAgent[]>;
   };
   // Folder whose kit files (.claude/agents, .claude/skills, AGENTS.md, CLAUDE.md) each run workspace gets.
   kit_root?: string | null;
@@ -131,6 +134,8 @@ export interface RunnerOptions {
   doctor_check_ms?: number;
   // Time between two looks at gates.json for the preflight. Defaults to GATES_CHECK_MS.
   gates_check_ms?: number;
+  // Time between two looks at the other coding agents. Defaults to AGENTS_CHECK_MS.
+  agents_check_ms?: number;
   // What confines the commands of a run. Absent or null: nothing (resolveSandbox decides at start).
   sandbox?: ResolvedSandbox | null;
   // Names of BRT_SETUP_ENV that setup steps also get (parseSetupEnvNames).
@@ -228,6 +233,9 @@ export function createRunner(options: RunnerOptions): Runner {
     timer: null,
   };
   let gatesTimer: NodeJS.Timeout | null = null;
+  let agentsTimer: NodeJS.Timeout | null = null;
+  // What the last hello said of the other coding agents.
+  let agentsTold: string | null = null;
   let doctorUnsent = false;
   const doctor =
     config.idle_doctor === undefined
@@ -314,6 +322,7 @@ export function createRunner(options: RunnerOptions): Runner {
       }
       if (remotes.length > 0) hello.repo_remotes = remotes;
       if (claudeCodeVersion) hello.claude_code_version = claudeCodeVersion;
+      if (options.agents) agentsTold = JSON.stringify(options.agents.list());
       if (options.agents) hello.agents = [{ name: "claude", ...(claudeCodeVersion ? { version: claudeCodeVersion } : {}), ready: true }, ...options.agents.list().filter(({ name }) => name !== "claude")];
       const confined = { gates: sandbox?.gates != null, sessions: sandbox?.sessions === true, dedicated_user: config.dedicated_user === true, ...gateSandboxMode(sandbox) };
       if (confined.gates || confined.sessions || confined.dedicated_user) hello.sandbox = confined;
@@ -409,6 +418,7 @@ export function createRunner(options: RunnerOptions): Runner {
         tracker_for: (name, trackerOptions) => trackerFor(name, trackerOptions),
         sandbox,
         ...(options.claude_check ? { claude_check: options.claude_check } : {}),
+        ...(options.agents?.check ? { agents_check: options.agents.check } : {}),
         timeout_ms: Math.min(config.fetch_timeout_ms, PREFLIGHT_TIMEOUT_MS),
         ...(config.preflight?.ticket !== undefined ? { ticket: config.preflight.ticket } : {}),
         ...(config.tracker !== undefined ? { tracker: config.tracker } : {}),
@@ -420,10 +430,25 @@ export function createRunner(options: RunnerOptions): Runner {
       preflight.unsent = true;
       // Not sent (no welcome yet, or offline): a later heartbeat or the next hello carries it.
       if (!hub.send(heartbeat())) preflight.unsent = true;
+      tellAgents();
       return true;
     } catch (err) {
       log("warn", `the preflight stopped: ${errorText(err)}`);
       return false;
+    }
+  }
+
+  // Only a hello tells the server of the agents, and only it places a run on a worker whose agent is ready.
+  function tellAgents(): void {
+    if (agentsTold !== null && JSON.stringify(options.agents?.list()) !== agentsTold) hub.greetAgain("the coding agents of this worker changed");
+  }
+
+  async function refreshAgents(): Promise<void> {
+    try {
+      await options.agents?.check?.();
+      if (!shuttingDown) tellAgents();
+    } catch (err) {
+      log("warn", `the check of the coding agents stopped: ${errorText(err)}`);
     }
   }
 
@@ -1304,6 +1329,10 @@ export function createRunner(options: RunnerOptions): Runner {
       remotes = repoRemotes(repos, workflowInfo());
       doctor?.start();
       hub.start();
+      if (options.agents?.check) {
+        agentsTimer = setInterval(() => void refreshAgents(), options.agents_check_ms ?? AGENTS_CHECK_MS);
+        agentsTimer.unref();
+      }
       if (config.preflight) {
         void runPreflightNow();
         gatesTimer = setInterval(refreshGates, options.gates_check_ms ?? GATES_CHECK_MS);
@@ -1357,6 +1386,7 @@ export function createRunner(options: RunnerOptions): Runner {
       if (sweepTimer) clearInterval(sweepTimer);
       if (preflight.timer) clearInterval(preflight.timer);
       if (gatesTimer) clearInterval(gatesTimer);
+      if (agentsTimer) clearInterval(agentsTimer);
       shuttingDown = true;
       await hookStarted;
       await hookListener?.close();

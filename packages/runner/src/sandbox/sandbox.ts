@@ -52,6 +52,7 @@ export const DEFAULT_HOME_RO = [
 // even when a bound folder holds them.
 const OWN_HOME_SECRETS = [
   ".claude",
+  ".grok",
   ".config/gh",
   ".ssh",
   ".git-credentials",
@@ -77,7 +78,7 @@ export const HOME_SECRETS = [...new Set([...OWN_HOME_SECRETS, ...HIDDEN_CREDENTI
 // Any home entry whose name starts with .claude (.claude, .claude.json, .claude.json.backup, ...).
 const isClaudeName = (rel: string): boolean => rel.split("/")[0]?.startsWith(".claude") === true;
 
-const within = (parent: string, child: string): boolean => {
+export const within = (parent: string, child: string): boolean => {
   const rel = relative(parent, child);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 };
@@ -218,8 +219,8 @@ export interface BwrapLayout {
   hide_late: string[];
   // Bound back read-only: the runner's own files of the run (brt-run.json, kit documents, no-forge) stay read-only.
   run_dir: string;
-  // The home folder of the sessions, in run_dir: a gate must not read what an agent put there.
-  hide_in_run?: string;
+  // The home folders of the sessions, in run_dir: a gate must not read what an agent put there.
+  hide_in_run?: readonly string[];
   // Writable: the clones of the run.
   clones: string[];
   // Read-only again inside the clones: .git, .claude, .mcp.json. Existing paths only.
@@ -247,6 +248,8 @@ export interface BwrapLayout {
   // With network: the gate proxy's socket and the node program for the bridge. The command gets its own network
   // namespace and reaches the network only through the proxy.
   net_proxy?: { socket: string; node: string; relays?: readonly GateRelay[] };
+  // More files shown read-only at another place, bound after everything else.
+  extra_ro?: readonly { from: string; to: string }[];
   cwd: string;
 }
 
@@ -338,7 +341,7 @@ export function bwrapArgs(layout: BwrapLayout): string[] {
     hidden.push(dir);
   }
   args.push("--ro-bind", layout.run_dir, layout.run_dir);
-  if (layout.hide_in_run) args.push("--tmpfs", layout.hide_in_run);
+  for (const dir of layout.hide_in_run ?? []) args.push("--tmpfs", dir);
   for (const dir of layout.clones) args.push("--bind", dir, dir);
   // A protected path outside the clones (where a link in a clone leads) is bound read-only only where the sandbox
   // shows it, and only when no other mount lies inside it: the bind would undo that mount (a link to / would show
@@ -352,6 +355,7 @@ export function bwrapArgs(layout: BwrapLayout): string[] {
   );
   for (const path of protect) args.push("--ro-bind", path, path);
   for (const dir of layout.extra_rw) if (!protect.some((path) => within(path, dir))) args.push("--bind", dir, dir);
+  for (const { from, to } of layout.extra_ro ?? []) args.push("--ro-bind", from, to);
   const proxy = layout.network ? layout.net_proxy : undefined;
   if (proxy) args.push("--ro-bind", proxy.socket, SANDBOX_PROXY_SOCKET, "--ro-bind", proxy.node, proxy.node);
   // --disable-userns requires --unshare-user, and the check runs before bwrap turns unshare on for a
@@ -469,6 +473,8 @@ export interface SandboxContext {
   // Folders under the home folder, relative to it, that the session sandbox shows again (the tool folders of the
   // gate sandbox). The rest of the home folder is hidden from the Bash tool of a session.
   home_read?: string[];
+  // Those of home_read that tools write to. Default: DEFAULT_HOME_RW.
+  home_cache?: string[];
   bin?: string;
   // The Unix socket of the gate proxy (startGateProxy). Without it, commands with the network use the worker's own.
   net_socket?: string;
@@ -486,10 +492,13 @@ export interface SandboxContext {
 // letter or digit, so this name never meets a clone.
 export const PRIVATE_HOME_DIR = ".sandbox-home";
 
+// The home folders of the agents that run as a whole in the sandbox (agent-sandbox.ts), inside the run folder.
+export const AGENT_HOME_DIR = ".agent-home";
+
 const privateHome = (runDir: string, rel: string) => join(runDir, PRIVATE_HOME_DIR, encodeURIComponent(rel));
 
-const isDir = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
-const real = (path: string): string => {
+export const isDir = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+export const real = (path: string): string => {
   try {
     return realpathSync(path);
   } catch {
@@ -510,6 +519,27 @@ export function databaseHiding(ctx: Pick<SandboxContext, "home" | "state_dir" | 
   const needed = [ctx.home, ctx.state_dir, process.execPath, ...tools].map(real);
   if (!SHARED_FOLDERS.includes(dir) && !needed.some((need) => within(dir, need))) return { dir, files: [] };
   return { dir: null, files: [path, `${path}-wal`, `${path}-shm`] };
+}
+
+/**
+ * What a sandbox hides of the worker, for the home folders it shows (absolute paths). The gate sandbox and the sandbox of
+ * an agent both take it from here.
+ */
+export function workerHiding(ctx: SandboxContext, shown: readonly string[]): Pick<BwrapLayout, "home" | "state_dir" | "hide_late" | "masks" | "hidden_files" | "hidden_dirs"> {
+  const home = real(ctx.home);
+  const database = databaseHiding(ctx, shown);
+  const secretNames = [...HOME_SECRETS, ...readdirSafe(home).filter(isClaudeName)];
+  return {
+    home,
+    state_dir: real(ctx.state_dir),
+    hide_late: [...(ctx.workspace_dirs ?? []), database.dir ?? ""].filter((dir) => dir !== "" && isDir(dir)).map(real),
+    masks: [...new Set(secretNames)]
+      .map((rel) => join(home, rel))
+      .filter((path) => existsSync(path))
+      .map((path) => ({ path, dir: isDir(path) })),
+    hidden_files: [...new Set(["/run/docker.sock", "/var/run/docker.sock", ...(ctx.env_file ? [ctx.env_file] : []), ...database.files].filter((file) => existsSync(file)).map(real))],
+    hidden_dirs: (ctx.hidden_dirs ?? []).filter((dir) => dir !== "" && isDir(dir)).map(real),
+  };
 }
 
 export function createGateSandbox(settings: SandboxSettings, ctx: SandboxContext): GateSandbox {
@@ -553,22 +583,12 @@ export function createGateSandbox(settings: SandboxSettings, ctx: SandboxContext
       // What the worker opens anyway is no change of the repo: read inside any of its folders, write inside its shared writable ones.
       const fresh = (list: string[], worker: string[]) => present(list).filter((rel) => !worker.some((dir) => within(dir, rel)));
       bound?.({ home_ro: fresh(extra.home_ro, [...settings.home_ro, ...settings.home_rw]), home_rw: fresh(extra.home_rw, perRun ? [] : settings.home_rw) });
-      const secretNames = [...HOME_SECRETS, ...readdirSafe(home).filter(isClaudeName)];
-      const masks = [...new Set(secretNames)]
-        .map((rel) => join(home, rel))
-        .filter((path) => existsSync(path))
-        .map((path) => ({ path, dir: isDir(path) }));
-      const hiddenDirs = (ctx.hidden_dirs ?? []).filter((dir) => dir !== "" && isDir(dir)).map(real);
-      const database = databaseHiding(ctx, [...homeRo, ...homeRw, ...homePrivate.map((item) => item.dir)]);
-      const hiddenFiles = [...new Set(["/run/docker.sock", "/var/run/docker.sock", ...(ctx.env_file ? [ctx.env_file] : []), ...database.files].filter((file) => existsSync(file)).map(real))];
       const clone = request.clone ? real(request.clone) : null;
       const netProxy = request.network ? proxyFor(request.run_dir) : undefined;
       return bwrapArgs({
-        home,
-        state_dir: real(ctx.state_dir),
-        hide_late: [...(ctx.workspace_dirs ?? []), database.dir ?? ""].filter((dir) => dir !== "" && isDir(dir)).map(real),
+        ...workerHiding(ctx, [...homeRo, ...homeRw, ...homePrivate.map((item) => item.dir)]),
         run_dir: request.run_dir,
-        ...(isDir(join(request.run_dir, SESSION_HOME_DIR)) ? { hide_in_run: join(request.run_dir, SESSION_HOME_DIR) } : {}),
+        hide_in_run: [SESSION_HOME_DIR, AGENT_HOME_DIR].map((name) => join(request.run_dir, name)).filter(isDir),
         clones: clone ? [clone] : [],
         protect: clone ? protectedPaths(clone, request.protect) : [],
         extra_rw: request.out ? [request.out] : [],
@@ -576,10 +596,7 @@ export function createGateSandbox(settings: SandboxSettings, ctx: SandboxContext
         home_rw: homeRw,
         home_private: homePrivate,
         warnings,
-        masks,
-        hidden_files: hiddenFiles,
         run_keep: runKeep(request.network && !netProxy),
-        hidden_dirs: hiddenDirs,
         network: request.network,
         ...(netProxy ? { net_proxy: netProxy } : {}),
         cwd: request.cwd,
