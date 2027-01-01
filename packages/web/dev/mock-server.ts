@@ -46,6 +46,9 @@
 // MOCK_AUTO_MANY=5000 adds that many stored runs, a third of them automatic, for the speed of the Board filter.
 import { createHash, randomBytes } from "node:crypto";
 import {
+  agentForRun,
+  agentRefusal,
+  DEFAULT_AGENT,
   CreateRunRequest,
   followUpRequestRefusal,
   TicketLookupRequest,
@@ -245,9 +248,10 @@ const machines: Machine[] = empty
       ...(seeded
         ? [
             // Its runner has the workspace "work" (billing and web side by side): the only machine for workspace runs.
-            machine({ id: "m-vega", hostname: "vega", labels: ["linux"], repos: ["billing", "brt-sample", "design-system", "web-shop", "web"], capacity: 3, capabilities: ["ticket", "ticket_comment", "ticket_comment_retry", "workspace", "workspace_pick", "read_only_prompt", "local_copy_start", "remote_branch_start", "push_branch", "compose", "typed_task", PLAN_STEP], workspace: "work", workspace_repos: ["billing", "web"], sandbox: { gates: false, sessions: false, dedicated_user: false }, preflight: preflightBad(["billing", "design-system", "web-shop", "web"]), doctor: doctorOf({ billing: { state: "passed" } }) }),
+            machine({ id: "m-vega", hostname: "vega", labels: ["linux"], repos: ["billing", "brt-sample", "design-system", "web-shop", "web"], capacity: 3, agents: [{ name: "claude", version: "2.4.0", ready: true }, { name: "grok", version: "1.0.122", ready: true }], capabilities: ["ticket", "ticket_comment", "ticket_comment_retry", "workspace", "workspace_pick", "read_only_prompt", "local_copy_start", "remote_branch_start", "push_branch", "compose", "typed_task", PLAN_STEP], workspace: "work", workspace_repos: ["billing", "web"], sandbox: { gates: false, sessions: false, dedicated_user: false }, preflight: preflightBad(["billing", "design-system", "web-shop", "web"]), doctor: doctorOf({ billing: { state: "passed" } }) }),
             // A Jira worker: the only machine for runs such as BIL-214, and it takes no issue numbers.
-            machine({ id: "m-orion", hostname: "orion", labels: ["linux"], repos: ["billing", "mobile-app"], capacity: 2, capabilities: ["ticket", "ticket_key", "ticket_comment", "ticket_comment_retry", "read_only_prompt", PREFLIGHT_RUN, "push_branch", TYPED_TASK, PLAN_STEP], sandbox: { gates: true, sessions: true, dedicated_user: true } }),
+            machine({ id: "m-orion", hostname: "orion", labels: ["linux"], repos: ["billing", "mobile-app"], capacity: 2, agents: [{ name: "claude", version: "2.4.0", ready: true }, { name: "grok", version: "1.0.122", ready: false, problem: "Grok Build is not logged in on this worker" }], capabilities: ["ticket", "ticket_key", "ticket_comment", "ticket_comment_retry", "read_only_prompt", PREFLIGHT_RUN, "push_branch", TYPED_TASK, PLAN_STEP], sandbox: { gates: true, sessions: true, dedicated_user: true } }),
+            // An older runner, which says nothing about agents.
             machine({ id: "m-lynx", hostname: "lynx", labels: ["linux"], repos: ["mobile-app", "web-shop"], capacity: 2, sandbox: { gates: true, sessions: false, dedicated_user: true, gate_net: "host", gate_net_fallback: true, gate_cache: "empty" } }),
           ]
         : []),
@@ -614,7 +618,7 @@ function setState(runId: string, state: RunState, reason?: string, by?: AutoDeli
 function schedule() {
   const queued = [...runs.values()].filter((r) => r.state === "queued").sort(byQueueOrder);
   for (const run of queued) {
-    const placement = predictPlacement({ repo: run.repo, labels: run.labels, machineId: pins.get(run.id), kind: run.kind, ticketKey: run.ticket?.key !== undefined, typed: run.task !== undefined, workspace: run.workspace, pickedRepos: run.picked_repos, verify: run.mode === "verify", followUp: run.follow_up_of !== undefined, plan: run.plan, priority: run.priority ?? 0, project: projectIdOf(run, settings.projects) }, machines, { runs: runsAheadOf(run, runs.values()), repoLimits: settings.repo_limits, projects: settings.projects });
+    const placement = predictPlacement({ repo: run.repo, labels: run.labels, machineId: pins.get(run.id), kind: run.kind, ticketKey: run.ticket?.key !== undefined, typed: run.task !== undefined, agent: run.agent, workspace: run.workspace, pickedRepos: run.picked_repos, verify: run.mode === "verify", followUp: run.follow_up_of !== undefined, plan: run.plan, priority: run.priority ?? 0, project: projectIdOf(run, settings.projects) }, machines, { runs: runsAheadOf(run, runs.values()), repoLimits: settings.repo_limits, projects: settings.projects });
     if (placement.kind !== "start") {
       if (run.queued_reason !== placement.reason) updateRun(run.id, { queued_reason: placement.reason });
       continue;
@@ -950,7 +954,8 @@ function createRun(input: z.input<typeof CreateRunRequest>, createdAt = Date.now
   const id = `run-${String(nextRun++).padStart(3, "0")}`;
   const preset = req.kind === "ticket" && req.preset !== undefined ? findPreset(req.preset, settings.presets) : undefined;
   const limits = req.limits.max_cost_usd === undefined && req.no_cost_limit !== true && preset?.max_cost_usd !== undefined ? { ...req.limits, max_cost_usd: preset.max_cost_usd } : req.limits;
-  const model = req.model ?? preset?.model;
+  const agent = agentForRun(req.agent, settings.default_agent, { kind: req.kind, typed: req.kind === "ticket" && req.task !== undefined, mode: req.mode });
+  const model = req.model ?? (agent === DEFAULT_AGENT ? preset?.model : undefined);
   const planFirst = req.kind === "ticket" && (req.plan ?? (preset?.plan === true && req.mode !== "verify"));
   // As the server: the run's copy of a preset never holds the plan step.
   const copy = preset && { ...preset, plan: undefined };
@@ -984,6 +989,7 @@ function createRun(input: z.input<typeof CreateRunRequest>, createdAt = Date.now
     updated_at: iso(createdAt),
   };
   if (model) base.model = model;
+  if (agent !== DEFAULT_AGENT) base.agent = agent;
   if (req.mode === "verify" || preset?.id === VERIFY_PRESET.id) base.mode = "verify";
   if (req.machine_id) pins.set(id, req.machine_id);
   const run = Run.parse(base);
@@ -1299,6 +1305,8 @@ const server = createServer(async (req, res) => {
       );
       if ("error" in stored) return send(res, 400, { error: stored.error });
       if (parsed.data.preset !== undefined && findPreset(parsed.data.preset, settings.presets) === undefined) return send(res, 400, { error: `preset: no preset has the id ${parsed.data.preset}.` });
+      const noAgent = parsed.data.agent === undefined ? null : agentRefusal(parsed.data.agent, { kind: parsed.data.kind, typed: parsed.data.kind === "ticket" && parsed.data.task !== undefined, mode: parsed.data.mode });
+      if (noAgent !== null) return send(res, 400, { error: `agent: ${noAgent}.` });
       const run = createRun({ ...parsed.data, project: stored.project }, Date.now(), autoContext.actor(req));
       schedule();
       return send(res, 201, runs.get(run.id) ?? run);
@@ -2124,6 +2132,12 @@ function seedBoard(a: Machine, v: Machine) {
     const rich = createRun({ kind: "ticket", repo: "brt-sample", task: { title: MARKDOWN_TITLE, text: MARKDOWN_TICKET }, limits: { max_cost_usd: 5 }, model: "claude-opus-5-5" }, Date.now() - 20 * MIN);
     place(rich.id, v.id);
     play(rich.id, ticket.script(rich.id, "full"), { instant: true });
+  }
+
+  for (const [title, scenario, ageMin] of [["Round the total to cents", "full", 15], ["Count the items of the cart", "implement", 6]] as const) {
+    const grok = createRun({ kind: "ticket", repo: "brt-sample", task: { title, text: "total(items) gives 0.30000000000000004 for three items of 10 cents. Add tests." }, agent: "grok", limits: { max_cost_usd: 5 } }, Date.now() - ageMin * MIN);
+    place(grok.id, v.id);
+    play(grok.id, ticket.script(grok.id, scenario), { instant: true });
   }
 }
 

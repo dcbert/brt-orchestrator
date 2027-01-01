@@ -504,6 +504,10 @@ export function createTicketScripts(host: TicketHost, options: { deliverFail: bo
     return f(currentSpec);
   }
 
+  // The agent of the run, as its session names it.
+  const programOf = (id: string) =>
+    host.getRun(id)?.agent === "grok" ? { model: "grok-4.7", agent: "grok" as const, agent_version: "1.0.122" } : { model: "claude-opus-5-5", claude_code_version: "2.4.0" };
+
   function implement(partial = false): Step[] {
     const t = (id: string, n: string) => `${id}-${n}`;
     const steps: Step[] = [
@@ -511,7 +515,7 @@ export function createTicketScripts(host: TicketHost, options: { deliverFail: bo
       [100, (id) => stage(id, "implement")],
       [150, (id) => {
         host.setSession(id, implSession(id));
-        runner(id, { type: "session.started", model: "claude-opus-5-5", cwd: `/home/brt/runs/${id}/${host.getRun(id)?.repo ?? "repo"}`, permission_mode: "dontAsk", claude_code_version: "2.4.0", stage: "implement" });
+        runner(id, { type: "session.started", ...programOf(id), cwd: `/home/brt/runs/${id}/${host.getRun(id)?.repo ?? "repo"}`, permission_mode: "dontAsk", stage: "implement" });
       }],
       [150, (id) => runner(id, { type: "message.user", source: "orchestrator", text: `Implement issue ${m(id).key ?? `#${m(id).spec.number}`}: ${m(id).spec.title}\n\n${m(id).spec.body}\n\nRun the gates you are judged by before you finish. End your turn with one fenced json block: summary, commit_subject, open_decisions.` })],
       [900, (id) => runner(id, { type: "message.assistant", text: "I'll read the report module and the CLI first, then add the flag and tests." })],
@@ -621,7 +625,7 @@ export function createTicketScripts(host: TicketHost, options: { deliverFail: bo
         stage(id, "review");
         host.setSession(id, rev(id));
       }],
-      [200, (id) => runner(id, { type: "session.started", model: "claude-opus-5-5", cwd: `/home/brt/runs/${id}/${host.getRun(id)?.repo ?? "repo"}`, permission_mode: "dontAsk", claude_code_version: "2.4.0", stage: "review", read_only: true })],
+      [200, (id) => runner(id, { type: "session.started", ...programOf(id), cwd: `/home/brt/runs/${id}/${host.getRun(id)?.repo ?? "repo"}`, permission_mode: "dontAsk", stage: "review", read_only: true })],
       [150, (id) => runner(id, { type: "message.user", source: "orchestrator", text: `Review the change on this branch against issue ${m(id).key ?? `#${m(id).spec.number}`}. You cannot write files. End with one fenced json block: summary, findings (severity blocker, major, minor or note; file; line).` })],
       [500, (id) => runner(id, { type: "tool.started", tool_use_id: t(id, "d"), name: "Bash", input: { command: "git diff main --stat" } })],
       [500, (id) => runner(id, { type: "tool.finished", tool_use_id: t(id, "d"), is_error: false, output: " docs/cli.md          |  6 ++++++\n src/billing/cli.py     |  3 +++\n src/billing/report.py  | 10 ++++++++++\n tests/test_report.py | 14 +++++++++++++-\n 4 files changed, 32 insertions(+), 1 deletion(-)", truncated: false })],
@@ -663,7 +667,7 @@ export function createTicketScripts(host: TicketHost, options: { deliverFail: bo
       [100, (id) => stage(id, "implement")],
       [150, (id) => {
         host.setSession(id, implSession(id));
-        if (question === undefined) runner(id, { type: "session.started", model: "claude-opus-5-5", cwd: `/home/brt/runs/${id}/${host.getRun(id)?.repo ?? "repo"}`, permission_mode: "dontAsk", claude_code_version: "2.4.0", stage: "implement", read_only: true });
+        if (question === undefined) runner(id, { type: "session.started", ...programOf(id), cwd: `/home/brt/runs/${id}/${host.getRun(id)?.repo ?? "repo"}`, permission_mode: "dontAsk", stage: "implement", read_only: true });
       }],
       [150, (id) => runner(id, { type: "message.user", source: question === undefined ? "orchestrator" : "human", text: question ?? `Check issue ${m(id).key ?? `#${m(id).spec.number}`} against the code: ${m(id).spec.title}. You are read-only. End with one fenced json block: summary, open_decisions.` })],
       [400, (id) => runner(id, { type: "tool.started", tool_use_id: t(id, "g"), name: "Grep", input: { pattern: "add_argument", path: "src/billing" } })],

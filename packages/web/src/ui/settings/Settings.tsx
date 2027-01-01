@@ -1,5 +1,6 @@
-import { costLimitValueError, DEFAULT_COST_LIMIT_USD, defaultPresetOf, findPreset, LOW_COST_LIMIT_NOTE, MAX_COST_LIMIT_USD, newRunCostLimit, projectIdOf, projectLoads, takesDefaultCostLimit, withoutDeletedDefaults, type AdviceSettings, type MemorySettings, type Preset, type Project, type RunTemplate, type Settings } from "@brt/protocol";
+import { costLimitValueError, DEFAULT_COST_LIMIT_USD, defaultPresetOf, findPreset, LOW_COST_LIMIT_NOTE, MAX_COST_LIMIT_USD, newRunCostLimit, projectIdOf, projectLoads, takesDefaultCostLimit, withoutDeletedDefaults, DEFAULT_AGENT, type AdviceSettings, type AgentName, type MemorySettings, type Preset, type Project, type RunTemplate, type Settings } from "@brt/protocol";
 import { lazy, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { agentTitle } from "../../agents/title.ts";
 import { fetchSettings, HttpError, saveSettings } from "../../api.ts";
 import { repoLoads, reposWithMemory } from "../../fleet/queue.ts";
 import { useFeed, useFeedStore, useNow } from "../../feed/react.tsx";
@@ -33,6 +34,7 @@ import { LazyBoundary } from "../shared/LazyBoundary.tsx";
 import { useAuth } from "../shared/useAuth.ts";
 import { MarkedLine } from "../shared/MarkedLine.tsx";
 import { FieldHint, Notice } from "../shared/Notice.tsx";
+import { DefaultAgentSection } from "./DefaultAgentSection.tsx";
 import { PresetsSection } from "./PresetsSection.tsx";
 import { SchedulesSection } from "./SchedulesSection.tsx";
 import { ProjectsSection } from "./ProjectsSection.tsx";
@@ -56,6 +58,8 @@ interface Draft {
   presets: Preset[];
   // The text of the default cost limit while it is on. null: switched off. undefined: the built-in value.
   newRunCost: string | null | undefined;
+  // undefined: nobody chose, so it is Claude.
+  defaultAgent: AgentName | undefined;
 }
 
 const toDraft = (s: Settings): Draft => ({
@@ -70,6 +74,7 @@ const toDraft = (s: Settings): Draft => ({
   advice: s.advice,
   presets: s.presets ?? [],
   newRunCost: s.new_run_cost_limit_usd === undefined || s.new_run_cost_limit_usd === null ? s.new_run_cost_limit_usd : String(s.new_run_cost_limit_usd),
+  defaultAgent: s.default_agent,
 });
 
 export function limitError(text: string): string | null {
@@ -115,6 +120,7 @@ export function draftToSettings(d: Draft): Settings {
     ...(d.advice !== undefined ? { advice: d.advice } : {}),
     ...(d.presets.length > 0 ? { presets: d.presets } : {}),
     ...(d.newRunCost !== undefined ? { new_run_cost_limit_usd: d.newRunCost === null ? null : Number(d.newRunCost.trim()) } : {}),
+    ...(d.defaultAgent !== undefined ? { default_agent: d.defaultAgent } : {}),
   };
 }
 
@@ -162,6 +168,7 @@ export function changesOf(d: Draft, base: Settings, costText: Record<string, str
   if (stable(now.webhook_url) !== stable(base.webhook_url)) out.push("webhook URL");
   if (stable(now.public_url) !== stable(base.public_url)) out.push("public URL");
   if (stable(now.new_run_cost_limit_usd) !== stable(base.new_run_cost_limit_usd) || newRunCostError(d.newRunCost) !== null) out.push("default cost limit");
+  if (now.default_agent !== base.default_agent) out.push(`default agent ${agentTitle(now.default_agent ?? DEFAULT_AGENT)}`);
   const notice = now.change_request_notice ?? false;
   if (notice !== (base.change_request_notice ?? false)) out.push(`webhook for change requests ${notice ? "on" : "off"}`);
   const scopes: MemoryTarget[] = [
@@ -229,6 +236,7 @@ export function SettingsPage() {
     return [...set].sort();
   }, [machinesById, reposOf, known, base.repo_limits]);
   const runs = useMemo(() => Object.values(runsById), [runsById]);
+  const machines = useMemo(() => Object.values(machinesById), [machinesById]);
   const workspaces = useMemo(() => {
     const set = new Set<string>([
       ...Object.values(machinesById).flatMap((m) => (m.workspace !== undefined && m.capabilities.includes("workspace") ? [m.workspace] : [])),
@@ -476,6 +484,16 @@ export function SettingsPage() {
                 </p>
               </div>
             </Section>
+          </div>
+
+          <div {...panel("default-agent")}>
+            <DefaultAgentSection
+              value={draft.defaultAgent}
+              machines={machines}
+              disabled={loading}
+              // Back to Claude is no change when nobody chose before.
+              onChange={(agent) => edit((d) => ({ ...d, defaultAgent: agent === DEFAULT_AGENT ? (base.default_agent && DEFAULT_AGENT) : agent }))}
+            />
           </div>
 
           <div {...panel("repo-limits")}>
@@ -892,6 +910,7 @@ const SECTIONS = [
       ["auto-delivery", "Automatic delivery"],
       ["schedules", "Schedules"],
       ["cost-limit", "Cost limit"],
+      ["default-agent", "Default agent"],
       ["repo-limits", "Runs per repo"],
       ["memory", "Memory"],
       ["webhook", "Webhook"],
@@ -999,6 +1018,7 @@ export function templateSummary(t: RunTemplate, presets: readonly Preset[] = [])
   if (t.preset !== undefined) parts.push(`preset ${findPreset(t.preset, presets)?.name ?? "that was deleted"}`);
   if (t.plan !== undefined) parts.push(t.plan ? "plan first" : "no plan step");
   if (t.priority) parts.push(`priority ${t.priority > 0 ? "+" : ""}${t.priority}`);
+  if (t.agent !== undefined) parts.push(agentTitle(t.agent));
   if (t.model) parts.push(t.model);
   if (t.labels.length > 0) parts.push(`labels ${t.labels.join(", ")}`);
   if (t.limits.max_cost_usd !== undefined) parts.push(`max $${t.limits.max_cost_usd}`);

@@ -92,6 +92,7 @@ A run calls Claude with the Claude Code login of the worker. You are responsible
 | See what a run used | The run page shows the estimate at its top; on the evaluation view, after **Show the stations**. The button **Stats** has tokens and the estimate per station, **Details** the tokens and the model. The Board shows the estimate of the runs that need you. |
 | Change the cost limit | **New run** > **Options** > **Max cost in USD**, or **Remove limit** under it. A [preset](presets.md) can set one too. |
 | Choose the model | **New run** > **Options** > **Model**, for example `sonnet` or `haiku`. Empty means the default of Claude Code on the worker. |
+| Choose the agent | **New run** > **Agent**, for a [typed task](typed-task.md#start-the-run). The field is there when a worker has another agent than Claude. **Settings** > **Default agent** sets the one of runs that name none. |
 
 A ticket run is several sessions: the build, the review and the fix rounds. Its limit counts all of them, see [The cost limit](ticket-runs.md#the-cost-limit).
 

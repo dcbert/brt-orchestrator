@@ -5,10 +5,11 @@ import { EmptyState } from "../../components/app/empty-state.tsx";
 import { Panel } from "../../components/app/panel.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui/table.tsx";
+import { agentProgram } from "../../agents/title.ts";
 import { isUnknownEvent, type FeedEvent } from "../../feed/feed-event.ts";
 import { useNow } from "../../feed/react.tsx";
 import { useWide } from "../shared/wide.ts";
-import { COST_NOT_COUNTED, INCOMPLETE_NOTE, atLeast, cost, duration, turnOpen, withOpenTurn } from "../../format.ts";
+import { COST_NOT_COUNTED, atLeast, cost, duration, incompleteNote, turnOpen, withOpenTurn } from "../../format.ts";
 import { STAGE_LABEL } from "../../pipeline/build.ts";
 import { ChevronRightIcon } from "lucide-react";
 import { MarkedLine } from "../shared/MarkedLine.tsx";
@@ -112,7 +113,7 @@ export function StatsPanel({ run, events }: { run: Run; events: readonly FeedEve
               {stats.cache_hit_rate !== undefined && `, with ${rate(stats.cache_hit_rate)} cache hits`}. {stats.turns > 0 ? `${stats.turns} ${stats.turns === 1 ? "turn" : "turns"} in ${duration(stats.turn_ms)}` : live ? "No turn ended yet" : "No turn ended"}
               {`, with ${calls} tool ${calls === 1 ? "call" : "calls"}: ${failed} failed, ${denied} denied.`}
             </p>
-            {stats.usage?.incomplete && <MarkedLine kind="need">{INCOMPLETE_NOTE}</MarkedLine>}
+            {stats.usage?.incomplete && <MarkedLine kind="need">{incompleteNote(run)}</MarkedLine>}
 
             <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 min-[1680px]:grid-cols-[minmax(0,1fr)_clamp(28rem,26vw,40rem)]">
               <Panel title="Per station" level={2} aside="Time and cost with their share of the run">
@@ -156,11 +157,11 @@ export function StatsPanel({ run, events }: { run: Run; events: readonly FeedEve
                     ))}
                   </TableBody>
                 </Table>
-                <Sentence className="mt-4 max-w-3xl text-body text-muted">
-                  Time runs from the start to the end of the station, all rounds together; turn time is the time of the turns as Claude Code reports them. Tokens and cost go to the station that was
-                  running when the session reported them; the fix rounds are apart from the first build. Cache hits are the cache read tokens out of all input tokens. The cost is the estimate of Claude
-                  Code, not a billing figure.
-                </Sentence>
+                <p className="mt-4 max-w-3xl text-body text-muted">
+                  Time runs from the start to the end of the station, all rounds together; turn time is the time of the turns as {agentProgram(run)} reports them. Tokens and cost go to the station that was
+                  running when the session reported them; the fix rounds are apart from the first build. Cache hits are the cache read tokens out of all input tokens. The cost is the estimate of{" "}
+                  {agentProgram(run)}, not a billing figure.
+                </p>
                 <div>
                   <Button type="button" variant="ghost" size="sm" aria-expanded={more} aria-controls={moreId} onClick={() => setMore(!more)} className="text-body">
                     <ChevronRightIcon size={12} className={more ? "rotate-90" : ""} />

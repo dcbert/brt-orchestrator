@@ -1,4 +1,5 @@
 import type { Run, Usage } from "@brt/protocol";
+import { agentProgram } from "./agents/title.ts";
 
 export function relativeTime(iso: string, now: number): string {
   const seconds = Math.round((now - Date.parse(iso)) / 1000);
@@ -31,12 +32,12 @@ export function cost(usd: number | undefined): string | null {
   return usd < 0.01 ? "<$0.01" : `$${DOLLARS.format(usd)}`;
 }
 
-// A session ended in the middle of a turn, before Claude Code reported it: the real figures are higher.
+// A session ended in the middle of a turn, before its agent reported it: the real figures are higher.
 export const usageIncomplete = (usage: Usage | undefined): boolean => usage?.incomplete === true;
 export const atLeast = (usage: Usage | undefined): string => (usageIncomplete(usage) ? "at least " : "");
-export const INCOMPLETE_NOTE = "A turn was cut before Claude Code reported its usage: the real cost is higher.";
+export const incompleteNote = (of: Pick<Run, "agent">): string => `A turn was cut before ${agentProgram(of)} reported its usage: the real cost is higher.`;
 
-// Claude Code reports the cost of a turn only when the turn ends. No agent has a turn in the stages that are only
+// An agent reports the cost of a turn only when the turn ends. None has a turn in the stages that are only
 // code, and a terminal session never reports a cost.
 export const turnOpen = (run: Pick<Run, "kind" | "state" | "stage">): boolean =>
   run.kind !== "terminal" && run.state === "running" && run.stage !== "baseline" && run.stage !== "gates" && run.stage !== "deliver";

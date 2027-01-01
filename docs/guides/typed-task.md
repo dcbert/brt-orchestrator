@@ -39,7 +39,8 @@ git -C <workspace>/<folder> fetch
 1. Open **New run** and keep the kind **Ticket**.
 2. Pick the repository, for example `brt-sample`.
 3. Under **Task**, choose **Type the task**. The form starts there when no worker can read an issue of the repository. Write a title and, if you want, a text. For `brt-sample` the form has two example tasks.
-4. Press **Start run**.
+4. When a worker has another coding agent than Claude, the field **Agent** is under the repository. Leave it on the default, or choose the agent of this run. With another agent, the cost limit is checked after each turn, so a turn can go above it, and a model of a preset is not used.
+5. Press **Start run**.
 
 You can write the task in your language: the texts that the agent writes for you are then in it too. The commit title is in English. BRT asks the agent for an English title and refuses one that is clearly in another language, but a title with only the letters a to z, or with one word such as "für", is not found: read it before you approve. The title of the task names the run and the branch, and also the commit when the agent gave no usable title. BRT treats the title and the text as it treats the text of an issue: it gives them to the agent as data, and it removes what looks like a credential before it stores them.
 

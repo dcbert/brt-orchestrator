@@ -1,3 +1,4 @@
+import type { AgentName } from "@brt/protocol";
 import { ArrowDown, ChevronRightIcon, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Sentence } from "../../components/app/sentence.tsx";
@@ -8,7 +9,7 @@ import { StatusBadge, type Tone } from "../../components/app/status-badge.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { isUnknownEvent, type FeedEvent } from "../../feed/feed-event.ts";
 import { useNow } from "../../feed/react.tsx";
-import { INCOMPLETE_NOTE, cost, duration, firstLine } from "../../format.ts";
+import { cost, duration, firstLine, incompleteNote } from "../../format.ts";
 import { useOpenTurnCost } from "../shared/openTurnCost.ts";
 import type { GraphNode, NodeStatus, RunGraph } from "../../graph/model.ts";
 import { replaceHash, runViewHref } from "../../route.ts";
@@ -24,6 +25,8 @@ import { Transcript } from "../run/Transcript.tsx";
 export type DrillDownProps = {
   events: readonly FeedEvent[];
   graph: RunGraph;
+  // The coding agent of the run. Absent: Claude.
+  agent?: AgentName | undefined;
   nodeId: string;
   onClose(): void;
   // Called with a parent or child id. Without it the links change the node in the URL hash.
@@ -127,7 +130,7 @@ function PanelHeader({ titleId, title, children, onClose }: { titleId: string; t
   );
 }
 
-function NodeDetail({ events, graph, node, onSelect, now, titleId, onCloseClick }: DrillDownProps & { node: GraphNode; titleId: string; onCloseClick(): void }) {
+function NodeDetail({ events, graph, agent, node, onSelect, now, titleId, onCloseClick }: DrillDownProps & { node: GraphNode; titleId: string; onCloseClick(): void }) {
   const clock = useNow(1000);
   const items = useMemo(() => buildTranscript(events), [events]);
   const sessions = graph.nodes.filter((n) => n.kind === "session").length;
@@ -253,7 +256,7 @@ function NodeDetail({ events, graph, node, onSelect, now, titleId, onCloseClick 
             value: (
               <>
                 {spent}
-                {node.usageIncomplete && <span className="block text-body text-muted">{INCOMPLETE_NOTE}</span>}
+                {node.usageIncomplete && <span className="block text-body text-muted">{incompleteNote({ agent })}</span>}
               </>
             ),
           },

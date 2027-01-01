@@ -19,7 +19,7 @@ In the New run form choose **Ticket**. The **Preset** field is under the instruc
 
 The first value of the field is the default: the one of the run's project, else "Full". It follows the project until you choose something else.
 
-A cost limit or a model that you write in the form wins over the one of the preset, and **Remove limit** starts the run with none. The cost limit of the preset wins over the [default limit](ticket-runs.md#the-default-limit); a preset without one gets the default in the form.
+A cost limit or a model that you write in the form wins over the one of the preset, and **Remove limit** starts the run with none. The cost limit of the preset wins over the [default limit](ticket-runs.md#the-default-limit); a preset without one gets the default in the form. The models of a preset are for Claude: a run with another agent does not use them, and the form says so.
 
 The run keeps a copy of the preset. When somebody changes or deletes the preset later, the run does not change. The Board and the header of the run name a preset that is not "Full", and the Evaluate page shows its values and instructions.
 

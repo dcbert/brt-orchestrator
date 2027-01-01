@@ -38,6 +38,8 @@ The run page groups these stages into five stations: **Prepare**, **Build**, **C
 
 In the new-run form choose **ticket**, the repo (the form offers the one of your last run, or the only one; with several repos and no earlier run you choose), and the issue number (or a key such as `PROJ-123` on a Jira worker). Once you stop typing, the title of the ticket shows under the field, read by a machine that has the repo, so a wrong number shows before the run is queued. When the tracker has no such ticket the line says so; when no machine can look it up (none is online with the repo, or its runner is older) it says that too. In both cases the run can still start; when a machine was asked and gave no ticket (it is not there, the tracker refused, or the machine did not answer), the form asks once before it starts the run. Optionally pick a change type, a model, labels, a priority and a machine, and change the [cost limit](#the-default-limit). Templates in **Settings** save a set of these values. The form can show one [suggestion](suggestions.md), for example a cost limit.
 
+The form has a field **Agent** when a machine has another coding agent than Claude. For now another agent can only do [typed tasks](typed-task.md), so a run for an issue uses Claude, also when **Settings** > **Default agent** names another one. The field says why.
+
 You can add optional instructions (at most 4,000 characters) to a ticket run in the new-run form. The implement session gets them with the issue, the reviewer gets them as context, and the evidence pack shows them. They are not copied into the PR.
 
 The **Preset** field says how much checking the run gets: "Full" is what this page describes, "Quick" has no review, and you can save your own. See [Choose how much checking a run gets](presets.md).
@@ -79,6 +81,8 @@ A prompt run can be verify-only too (**Verify only** under **Options**): its ses
 ## The cost limit
 
 A cost limit is for the whole run: the implement session, the reviews and the fix rounds together. Amounts are estimates of Claude Code, not a bill.
+
+This section is about runs with Claude. A [typed task](typed-task.md#start-the-run) with another agent has its limit checked after each turn, so a turn can go above it; its amounts are estimates of that agent.
 
 - Claude Code reports the cost of a turn only when the turn ends, and a turn can take more than an hour. While a turn is open, the pages show the cost before it with "this turn not counted yet", or "cost not counted yet" when there is no cost before it. The limit works during the turn: Claude Code stops the turn when it reaches it.
 - Each session gets only what is left of the limit. When a review spent money, the next fix or request for changes goes to a new implement session with what is left. It goes on with the conversation of the earlier one, so the agent does not read everything again. Claude Code reads the conversation anew, which is part of the cost of that session.

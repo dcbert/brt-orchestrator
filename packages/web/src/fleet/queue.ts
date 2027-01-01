@@ -1,4 +1,7 @@
 import {
+  AGENT_TITLES,
+  agentProblem,
+  DEFAULT_AGENT,
   planPlacements,
   effectiveSlots,
   fitsRun,
@@ -15,6 +18,7 @@ import {
   projectLimitReason,
   projectLoads,
   projectSlotLimits,
+  type AgentName,
   type BlindRun,
   type Machine,
   type PlacementMachine,
@@ -155,7 +159,7 @@ export function queuedOnlyFor(machine: Machine, machines: readonly Machine[], ru
   let n = 0;
   for (const run of runs) {
     if (run.state !== "queued") continue;
-    const candidates = candidatesFor(machines, run.repo, run.labels, repos, run.kind).filter((m) => hasCapabilities(queuedOf(run), m));
+    const candidates = candidatesFor(machines, run.repo, run.labels, repos, run.kind).filter((m) => hasCapabilities(queuedOf(run), m) && agentProblem(run.agent ?? DEFAULT_AGENT, m) === null);
     if (candidates.length === 1 && candidates[0]?.id === machine.id) n += 1;
   }
   return n;
@@ -179,6 +183,8 @@ export interface PlacementRequest {
   followUp?: boolean | undefined;
   // A run where a person approves a plan first.
   plan?: boolean | undefined;
+  // The coding agent of the run. Absent: Claude.
+  agent?: AgentName | undefined;
   // Higher first. Absent counts as 0. The new run is behind the queued runs of the same priority.
   priority?: number | undefined;
   // The id of the project the run will have (projectIdOf of the run as the server stores it).
@@ -194,6 +200,7 @@ export const queuedOf = (r: Run): PlacementRun => ({
   mode: r.mode,
   follow_up: r.follow_up_of !== undefined,
   plan: r.plan,
+  agent: r.agent,
   repo: r.repo,
   labels: r.labels,
   pinned: r.pinned_machine_id ?? null,
@@ -208,6 +215,7 @@ const runOf = (req: PlacementRequest): PlacementRun => ({
   mode: req.verify === true ? "verify" : undefined,
   follow_up: req.followUp,
   plan: req.plan,
+  agent: req.agent,
   repo: req.repo,
   labels: req.labels,
   pinned: req.machineId ?? null,
@@ -224,7 +232,7 @@ export function machinesFor(req: PlacementRequest, machines: readonly Machine[],
 export type Placement =
   | { kind: "start"; machine: Machine }
   // fits: some machine has the repo and labels, so the run starts by itself once one is free.
-  // then: when it starts, when that is not "when a machine is free".
+  // then: when it starts, when the usual words for `fits` do not say it.
   | { kind: "wait"; reason: string; fits: boolean; then?: string }
   // The server refuses the request.
   | { kind: "refused"; reason: string };
@@ -246,6 +254,7 @@ const fullText = (m: Machine, name: string) =>
 // pinned_machine_id existed looks unpinned here.
 export function predictPlacement(req: PlacementRequest, machines: readonly Machine[], view: FleetView = {}): Placement {
   const repos = view.repos ?? ownRepos;
+  const agent = req.agent ?? DEFAULT_AGENT;
   const pinned = req.machineId ? machines.find((x) => x.id === req.machineId) : undefined;
   if (req.machineId) {
     if (!pinned) return { kind: "refused", reason: "this machine is not enrolled" };
@@ -302,6 +311,8 @@ export function predictPlacement(req: PlacementRequest, machines: readonly Machi
     if (!doesRunsOf(m, req)) return { kind: "wait", fits: false, reason: `${name} cannot do ${whatRuns(req)}` };
     const missing = req.labels.filter((l) => !m.labels.includes(l));
     if (missing.length > 0) return { kind: "wait", fits: false, reason: `${name} does not have the label${missing.length === 1 ? "" : "s"} ${list(missing)}` };
+    const problem = agentProblem(agent, m);
+    if (problem !== null) return { kind: "wait", fits: false, reason: `${name} cannot use ${AGENT_TITLES[agent]}: ${problem}`, then: `The run stays in the queue until ${name} has ${AGENT_TITLES[agent]} ready. ` };
     if (!m.online) return { kind: "wait", fits: true, reason: `${name} is offline; the run starts when it connects` };
     if (m.draining) return { kind: "wait", fits: true, reason: `${name} is draining; the run starts when it is resumed` };
     return { kind: "wait", fits: true, reason: fullText(m, name) };
@@ -313,8 +324,10 @@ export function predictPlacement(req: PlacementRequest, machines: readonly Machi
   const jira = withRepo.length > 0 ? undefined : anyWithRepo.find((m) => needsKey(runOf(req), m));
   if (jira !== undefined) return { kind: "wait", fits: false, reason: `no machine with the repo ${req.repo} reads issue numbers; ${machineName(jira)} is ${NEEDS_KEY}` };
   if (withRepo.length === 0) return { kind: "wait", fits: false, reason: `no machine that can do ${whatRuns(req)} has the repo ${req.repo}` };
-  const candidates = withRepo.filter((m) => hasLabels(m, req.labels));
-  if (candidates.length === 0) return { kind: "wait", fits: false, reason: `no machine with the repo has the labels ${list(req.labels)}` };
+  const labelled = withRepo.filter((m) => hasLabels(m, req.labels));
+  if (labelled.length === 0) return { kind: "wait", fits: false, reason: `no machine with the repo has the labels ${list(req.labels)}` };
+  const candidates = labelled.filter((m) => agentProblem(agent, m) === null);
+  if (candidates.length === 0) return { kind: "wait", fits: false, reason: `no machine with the repo ${req.repo} can use ${AGENT_TITLES[agent]}`, then: `The run stays in the queue until a machine with the repo has ${AGENT_TITLES[agent]} ready. ` };
   const working = candidates.filter(takesWork);
   if (working.length === 0) {
     const offline = candidates.filter((m) => !m.online).length;

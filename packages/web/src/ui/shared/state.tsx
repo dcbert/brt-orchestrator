@@ -1,4 +1,5 @@
 import { hasNoPlan, isFinalRunState, runnerRefusal, type Run, type RunState, type RunnerAction } from "@brt/protocol";
+import { otherAgent } from "../../agents/title.ts";
 import { IsolatedText } from "../../components/app/untrusted.tsx";
 import { Mark, type MarkKind } from "../../components/app/mark.tsx";
 import { useFeed } from "../../feed/react.tsx";
@@ -82,6 +83,18 @@ export function PresetBadge({ name }: { name: string }) {
       <span className="truncate">
         <IsolatedText value={name} />
       </span>
+    </span>
+  );
+}
+
+// The coding agent of a run when it is not Claude.
+export function AgentBadge({ run }: { run: Run }) {
+  const title = otherAgent(run);
+  if (title === null) return null;
+  return (
+    <span className="inline-flex shrink-0 items-center text-body text-muted" data-testid="agent-badge">
+      <span className="sr-only">Agent </span>
+      {title}
     </span>
   );
 }
