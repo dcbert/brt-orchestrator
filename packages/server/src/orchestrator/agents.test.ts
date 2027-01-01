@@ -268,6 +268,7 @@ it("PUT /api/settings keeps the default agent through a save and an older server
   expect(agents).toEqual([
     { id: "claude", name: "Claude", can_run: ["ticket", "task", "prompt"], machines_ready: 0 },
     { id: "grok", name: "Grok Build", default: true, experimental: true, can_run: ["task"], machines_ready: 0 },
+    { id: "opencode", name: "opencode", experimental: true, can_run: ["task"], machines_ready: 0 },
   ]);
   const start = (more: object) => callTool(url, token, "start_run", { kind: "ticket", repo: "solar", ticket_number: 1, ...more });
   expect(await start({ agent: "grok" })).toMatchObject({ isError: true, text: "Grok Build can only do typed tasks for now" });
