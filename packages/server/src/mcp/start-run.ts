@@ -14,7 +14,7 @@ import { mcpTool, type McpTool } from "./rpc.ts";
 // delivered change request) and branch.
 const StartRunInput = z.strictObject(
   {
-    kind: z.enum(["ticket", "prompt"]),
+    kind: z.enum(["ticket", "prompt"]).describe("ticket: also for a typed task"),
     // Stored with the run and shown by every list: a name, not a text.
     repo: z.string().regex(NAME, "repo is the name of a repo of list_targets").optional(),
     workspace: WorkspaceName.optional(),
