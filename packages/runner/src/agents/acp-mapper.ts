@@ -7,10 +7,12 @@ import { AUTH_REQUIRED, fields, type Fields } from "./acp-connection.ts";
 import type { ModelUse } from "./agent-process.ts";
 import { agentTitle } from "./profiles.ts";
 
-// The messages of the ACP driver. An update is one of the agent, unchanged; the two others are of the driver.
+// The messages of the ACP driver. An update is one of the agent, unchanged; the others are of the driver.
 export const ACP_SESSION = "acp.session";
 export const ACP_UPDATE = "acp.update";
 export const ACP_TURN = "acp.turn";
+// The cost of an earlier turn, by its number from 0, which was not fully known when it ended.
+export const ACP_COST = "acp.cost";
 
 export type CutReason = "interrupt" | "max_turns";
 
@@ -56,12 +58,19 @@ const plus = (a: number, b: number): number => Math.min(a + b, Number.MAX_SAFE_I
 
 const reportedUsage = (turn: AcpTurn): Fields => fields(fields(turn.result?._meta).usage);
 
+export interface TurnCost {
+  usd: number | null;
+  known: boolean;
+}
+
+const costFields = ({ usd, known }: TurnCost): Pick<Usage, "cost_usd_estimate" | "incomplete"> => ({ ...(usd === null ? {} : { cost_usd_estimate: usd }), ...(known ? {} : { incomplete: true }) });
+
 /**
  * What the turn cost: the higher number of the agent and of the login proxy. null: neither gave one that can be true.
  * There is no price table to fall back on.
  * known: nothing is missing in it, so it can be held against a limit.
  */
-export function turnCost(turn: AcpTurn): { usd: number | null; known: boolean } {
+export function turnCost(turn: AcpTurn): TurnCost {
   const ticks = reportedUsage(turn).costUsdTicks;
   const said = typeof ticks === "number" && ticks >= 0 && ticks <= MAX_TURN_USD * TICKS_PER_USD ? ticks / TICKS_PER_USD : null;
   const use = turn.model_use;
@@ -136,7 +145,7 @@ export class AcpMapper implements EventMapper {
   private text = "";
   private cut = false;
   private lastText = "";
-  private total: Usage = NO_USAGE;
+  private readonly turns: Usage[] = [];
   // Of the turn that is open. An agent gives no cost here.
   private calls: Usage | null = null;
   private readonly tools = new Map<string, ToolCall>();
@@ -172,6 +181,8 @@ export class AcpMapper implements EventMapper {
         return this.update(fields(message.update));
       case ACP_TURN:
         return this.turn(message as unknown as AcpTurn);
+      case ACP_COST:
+        return this.corrected(message as unknown as TurnCost & { turn: number });
       case POLICY_DENIED: {
         const id = str(message.tool_use_id);
         return [...this.flushText(), { type: "policy.denied", name: str(message.name) ?? "unknown", reason: str(message.reason) ?? "", ...(id === undefined ? {} : { tool_use_id: id }) }];
@@ -252,8 +263,7 @@ export class AcpMapper implements EventMapper {
 
   private turnUsage(turn: AcpTurn): Usage {
     const reported = reportedUsage(turn);
-    const { usd, known } = turnCost(turn);
-    const cost = { ...(usd === null ? {} : { cost_usd_estimate: usd }), ...(known ? {} : { incomplete: true }) };
+    const cost = costFields(turnCost(turn));
     const input = count(reported.inputTokens);
     if (input === undefined) return { ...(this.calls ?? NO_USAGE), ...cost };
     const read = count(reported.cachedReadTokens) ?? 0;
@@ -291,7 +301,7 @@ export class AcpMapper implements EventMapper {
     this.tools.clear();
     const usage = this.turnUsage(turn);
     this.calls = null;
-    this.total = add(this.total, usage);
+    this.turns.push(usage);
     const { outcome, why } = this.ending(turn);
     const ended: Event = { type: "turn.ended", outcome, usage, duration_ms: Math.max(0, Math.trunc(turn.duration_ms)) };
     const summary = why ?? this.lastText;
@@ -303,13 +313,25 @@ export class AcpMapper implements EventMapper {
     const turns = count(reportedUsage(turn).numTurns);
     if (turns !== undefined) ended.num_turns = turns;
     // usage.updated first: when a client sees the turn end, the run already has the session total.
-    events.push({ type: "usage.updated", usage: this.total }, ended);
+    events.push({ type: "usage.updated", usage: this.total() }, ended);
     return events;
+  }
+
+  private total(): Usage {
+    return this.turns.reduce(add, NO_USAGE);
+  }
+
+  private corrected({ turn, usd, known }: TurnCost & { turn: number }): Event[] {
+    const usage = this.turns[turn];
+    if (usage === undefined) return [];
+    const { input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens } = usage;
+    this.turns[turn] = { input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, ...costFields({ usd, known }) };
+    return [{ type: "usage.updated", usage: this.total() }];
   }
 
   // The session total with the model calls of a turn that has no result, or null when no such call was seen.
   cutTurnUsage(): Usage | null {
-    return this.calls === null ? null : { ...add(this.total, this.calls), incomplete: true };
+    return this.calls === null ? null : { ...add(this.total(), this.calls), incomplete: true };
   }
 
   flushHeld(): MappedEvent[] {

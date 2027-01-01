@@ -200,9 +200,14 @@ describe("the login proxy", () => {
     await expect.poll(() => left.closed).toBe(true);
     expect((await send("GET", "/v1/models")).status).toBe(503);
     proxy.endTurn();
+    let answered = false;
+    void proxy.answered.then(() => (answered = true));
     const closed = proxy.close();
-    setTimeout(() => finish(), 100);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(answered).toBe(false);
+    finish();
     await closed;
+    expect(answered).toBe(true);
     expect(proxy.use()).toMatchObject({ requests: 1, counted: 1, cost_usd: 0.2 });
   });
 

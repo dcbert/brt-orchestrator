@@ -430,6 +430,7 @@ export function createAgentLauncher(options: AgentLauncherOptions): LaunchAgent 
         stop: () => (stopping ??= endSandbox(child, sessionDir, options.grace_ms ?? GRACE_MS).finally(release)),
         login_problem: () => proxy.problem(),
         model_use: () => proxy.use(),
+        answers_ended: () => proxy.answered,
         over_budget: () => proxy.over(),
         end_turn: () => proxy.endTurn(),
         ...(notes.length > 0 ? { notes } : {}),

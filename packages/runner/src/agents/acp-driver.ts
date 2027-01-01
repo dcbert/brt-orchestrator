@@ -3,8 +3,8 @@ import { POLICY_DENIED, RESUME_FAILED, type DriverSession, type SessionDriver, t
 import { errorText } from "../runs/run-state.ts";
 import { OutputQueue } from "../session/output-queue.ts";
 import { AcpConnection, AcpError, fields, type Fields } from "./acp-connection.ts";
-import { ACP_SESSION, ACP_TURN, ACP_UPDATE, MAX_OPEN_TOOLS, toolId, toolUpdate, turnCost, type AcpTurn, type CutReason } from "./acp-mapper.ts";
-import type { AgentProcess, AgentProfile, LaunchAgent, ModelUse } from "./agent-process.ts";
+import { ACP_COST, ACP_SESSION, ACP_TURN, ACP_UPDATE, MAX_OPEN_TOOLS, toolId, toolUpdate, turnCost, type AcpTurn, type CutReason, type TurnCost } from "./acp-mapper.ts";
+import type { AgentProcess, AgentProfile, LaunchAgent } from "./agent-process.ts";
 import { agentTitle } from "./profiles.ts";
 
 const PROTOCOL = 1;
@@ -18,6 +18,8 @@ export const ACP_TIMES = {
   stop_ms: 20_000,
   // Between two checks of the guarded files during a turn. Each one holds up the whole runner.
   check_ms: 1_000,
+  // For the cost of the answers that were open when a turn was interrupted.
+  cost_ms: 30_000,
 };
 export type AcpTimes = typeof ACP_TIMES;
 
@@ -27,6 +29,10 @@ export type AcpTimes = typeof ACP_TIMES;
 const MAX_TURN_UPDATES = 20_000;
 // The launcher has limits of its own. Commands of the server and the service manager do not wait much longer.
 const LATE_LAUNCH_MS = 20_000;
+const costNow = ({ turn, process }: { turn: AcpTurn; process: AgentProcess | undefined }): TurnCost => {
+  const use = process?.model_use?.();
+  return turnCost(use === undefined ? turn : { ...turn, model_use: use });
+};
 /** What the person has to know of a launch: a note of the sandbox. */
 export const ACP_NOTE = "acp.note";
 
@@ -89,8 +95,9 @@ class AcpSession implements DriverSession {
   private readonly tools = new Map<string, boolean>();
   private checkedAt = -Infinity;
   private check: NodeJS.Timeout | undefined;
-  // The turns that ended, each with the count of its login proxy, which can still grow for some time.
-  private readonly turns: { turn: AcpTurn; use: (() => ModelUse) | undefined }[] = [];
+  // The turns that ended, each with its process, whose count of the model can still grow for some time, and with the cost
+  // that was reported last.
+  private readonly turns: { turn: AcpTurn; process: AgentProcess | undefined; reported: TurnCost }[] = [];
 
   constructor(launch: LaunchAgent, profile: AgentProfile, options: StartSessionOptions, times: AcpTimes) {
     this.launch = launch;
@@ -158,14 +165,27 @@ class AcpSession implements DriverSession {
 
   private async turn(prompt: Prompt): Promise<void> {
     const began = performance.now();
-    const ended = (rest: Partial<AcpTurn>, use?: () => ModelUse): void => {
+    const ended = (rest: Partial<AcpTurn>, process?: AgentProcess): void => {
       const turn: AcpTurn = { ...rest, sent: prompt.sent, model_calls: prompt.calls, model_output: prompt.output && this.profile.reports_cost === true, duration_ms: performance.now() - began };
       if (prompt.cut !== null) turn.cut = prompt.cut;
       if (prompt.denied) turn.denied = true;
       if (prompt.uuid !== undefined) turn.user_message_uuid = prompt.uuid;
-      this.turns.push({ turn, use });
+      this.correctCosts();
+      const reported = turnCost(turn);
+      this.turns.push({ turn, process, reported });
       this.messages.push({ type: ACP_TURN, ...turn });
+      if (!reported.known) {
+        void process?.answers_ended?.().then(() => {
+          // For the server, a cost that comes during a turn is one of that turn. So it waits for the end of it.
+          if (this.current === null && this.prompts.length === 0) this.correctCosts();
+        });
+      }
     };
+    if (this.waitsForCost()) {
+      await this.openAnswers(prompt);
+      if (this.halt.signal.aborted) return;
+      if (prompt.cut !== null) return ended({});
+    }
     const refused = this.overBudget();
     if (refused !== null) return ended({ refused });
     const link = await this.connect(prompt);
@@ -180,12 +200,36 @@ class AcpSession implements DriverSession {
     this.checkFiles();
     const spent = this.cost().usd + (turnCost({ ...answer, sent: true, model_calls: prompt.calls, duration_ms: 0, ...(model_use === undefined ? {} : { model_use }) }).usd ?? 0);
     const refusedCall = over === null ? null : this.budgetText(over === "spent" ? spent : null, `stopped ${this.title} before its next model call`);
-    ended({ ...answer, ...(refusedCall === null ? {} : { refused: refusedCall }), ...(model_use === undefined ? {} : { model_use }), ...(not_ended === null ? {} : { not_ended }), ...(login_problem === null ? {} : { login_problem }) }, link.process.model_use?.bind(link.process));
+    ended({ ...answer, ...(refusedCall === null ? {} : { refused: refusedCall }), ...(model_use === undefined ? {} : { model_use }), ...(not_ended === null ? {} : { not_ended }), ...(login_problem === null ? {} : { login_problem }) }, link.process);
   }
 
   private cost(): { usd: number; known: boolean } {
-    const all = this.turns.map(({ turn, use }) => turnCost(use === undefined ? turn : { ...turn, model_use: use() }));
+    const all = this.turns.map(costNow);
     return { usd: all.reduce((sum, { usd }) => sum + (usd ?? 0), 0), known: all.every(({ known }) => known) };
+  }
+
+  private correctCosts(): void {
+    for (const [index, one] of this.turns.entries()) {
+      const now = costNow(one);
+      if (now.usd === one.reported.usd && now.known === one.reported.known) continue;
+      one.reported = now;
+      this.messages.push({ type: ACP_COST, turn: index, ...now });
+    }
+  }
+
+  // A session with a limit cannot go on before the cost of its earlier turns is known.
+  private waitsForCost(): boolean {
+    const max = this.options.limits.max_cost_usd;
+    const { usd, known } = this.cost();
+    return max !== undefined && !known && usd < max;
+  }
+
+  private async openAnswers(prompt: Prompt): Promise<void> {
+    if (prompt.cut !== null) return;
+    const open = this.turns.filter((one) => !costNow(one).known).map(({ process }) => process?.answers_ended?.());
+    const cut = new Promise<void>((resolve) => (prompt.settle = () => resolve()));
+    await this.limited(Promise.race([Promise.all(open), cut]), this.times.cost_ms, "").catch(() => undefined);
+    prompt.settle = () => undefined;
   }
 
   // spent: null when a cost is not known.
@@ -368,7 +412,7 @@ class AcpSession implements DriverSession {
   private cut(prompt: Prompt, reason: CutReason): void {
     if (prompt.cut !== null) return;
     prompt.cut = reason;
-    if (!prompt.sent) return;
+    if (!prompt.sent) return prompt.settle(null);
     this.link?.rpc.notify("session/cancel", { sessionId: this.conversation });
     setTimeout(() => prompt.settle(null), this.times.interrupt_ms).unref();
   }

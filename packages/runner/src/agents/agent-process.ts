@@ -39,6 +39,8 @@ export interface AgentProcess {
   // asked too. It stays readable after stop(), and can still grow
   // for two minutes: the proxy reads an answer to its end also when the agent is gone.
   model_use?(): ModelUse;
+  // After stop(): resolves when model_use() does not change any more.
+  answers_ended?(): Promise<void>;
 }
 
 export interface ModelUse {

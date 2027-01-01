@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { AGENT_NOT_READY, MEMORY, SettingsUpdate, TYPED_TASK, applySettingsUpdate, type Command, type CreateRunRequest, type Event, type MachineAgent, type Usage } from "@brt/protocol";
-import { deriveFacts } from "../runs/facts.ts";
+import { deriveFacts, sumUsage } from "../runs/facts.ts";
 import { spentOf, unreported } from "../runs/run-money.ts";
 import { Harness, IMPL, REMOTE, fence, gatesRound, turn } from "../testing/test-support-delivery.ts";
 import { callTool, makeToken, mcpServer } from "../testing/test-support-mcp.ts";
@@ -345,6 +345,17 @@ describe("an agent that did not say what a turn cost", () => {
     expect(h.store.getRun(id)?.state).toBe("running");
     expect(h.commandTypes()).toContain("session.end");
     expect(starts(h).at(-1)).toMatchObject({ type: "session.start", stage: "implement", agent: "grok", limits: { max_cost_usd: 2 } });
+  });
+
+  it("takes the corrected total of a session in the place of the earlier one, and then assumes no cost", () => {
+    const { h, id, end } = atWork("grok");
+    end("budget_exceeded", { ...TOKENS, cost_usd_estimate: 0.1 });
+    const facts = () => deriveFacts(h.store.eventsAfter(id, 0).map((e) => e.envelope));
+    expect(unreported(5, facts())).toBeCloseTo(4.9, 9);
+    const told = { input_tokens: 9, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 };
+    h.emit(id, { type: "usage.updated", usage: { ...told, cost_usd_estimate: 0.3 } }, IMPL);
+    expect(unreported(5, facts())).toBe(0);
+    expect(sumUsage(facts().usage.values())).toEqual({ ...told, cost_usd_estimate: 0.3 });
   });
 
   it("changes only the page for Claude: the same stop, with the words of the limit, and no cost is assumed", () => {

@@ -55,6 +55,8 @@ export interface ModelProxy {
   // Set while the host refuses the login: a text for the person.
   problem(): string | null;
   close(): Promise<void>;
+  // Resolves after close(), when no answer of the model is open any more.
+  answered: Promise<void>;
 }
 
 const MAX_OPEN = 16;
@@ -203,6 +205,9 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
   let full = false;
   let over: "spent" | "unknown" | null = null;
   let turnEnded = false;
+  let closed = false;
+  let allAnswered = () => {};
+  const answered = new Promise<void>((resolve) => (allAnswered = resolve));
   // Requests to the model whose answer has not ended.
   const coming = new Set<ClientRequest>();
   // The answers that ended and did not tell their cost.
@@ -269,6 +274,7 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
         const refused = status === null ? !upstream.writableFinished : status >= 300;
         if (refused) use.requests -= 1;
         else if (!costTold.has(upstream)) untold += 1;
+        if (closed && coming.size === 0) allAnswered();
       });
       upstream.setTimeout(idleMs, () => upstream.destroy(new Error("timed out")));
       upstream.once("response", (answer) => {
@@ -420,14 +426,17 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
         problem: () => problem,
         use: () => ({ ...use }),
         over: () => over,
+        answered,
         endTurn: () => void (turnEnded = true),
         async close() {
           turnEnded = true;
-          await new Promise<void>((closed) => {
-            server.close(() => closed());
+          await new Promise<void>((done) => {
+            server.close(() => done());
             server.closeAllConnections();
             rmSync(options.socket, { force: true });
           });
+          closed = true;
+          if (coming.size === 0) allAnswered();
           const until = performance.now() + LAST_ANSWERS_MS;
           while (coming.size > 0 && performance.now() < until) await sleep(20);
           if (coming.size === 0) return;

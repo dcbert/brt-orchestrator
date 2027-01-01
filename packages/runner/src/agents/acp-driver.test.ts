@@ -458,6 +458,90 @@ describe("limits", () => {
     expect((await run.turn(2)).outcome).toBe("success");
   });
 
+  describe("an interrupted answer whose cost comes late", () => {
+    // The first launch has an answer that is still open at the end of its turn.
+    const late = () => {
+      let counted = 0;
+      let answered = () => {};
+      const ended = new Promise<void>((resolve) => (answered = resolve));
+      let launches = 0;
+      const launch: LaunchAgent = async (...args) => {
+        const first = launches++ === 0;
+        return { ...(await fake.launch(...args)), model_use: () => ({ requests: 1, counted: first ? counted : 1, input_tokens: 0, output_tokens: 0, cost_usd: first ? counted * 0.3 : 0.1 }), answers_ended: () => (first ? ended : Promise.resolve()) };
+      };
+      return { launch, end: (told = true) => ((counted = told ? 1 : 0), answered()) };
+    };
+    const interrupted = async (launch: LaunchAgent, over: Partial<StartSessionOptions> = { limits: { max_cost_usd: 5 } }, times: Partial<AcpTimes> = {}) => {
+      const run = start(steps(["text", "work"], ["wait"]), over, times, launch);
+      await waitFor(() => fake.calls("session/prompt").length === 1);
+      await run.session.interrupt();
+      expect(await run.turn(1)).toMatchObject({ outcome: "interrupted", usage: { incomplete: true } });
+      return run;
+    };
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    it("waits for it before the next message, and reports each cost once", async () => {
+      const { launch, end } = late();
+      const run = await interrupted(launch);
+      run.session.send(steps(["text", "more"], ["end", { usage: false }]));
+      await sleep(100);
+      expect(run.of("turn.ended")).toHaveLength(1);
+      end();
+      expect((await run.turn(2)).outcome).toBe("success");
+      const last = must(run.of("usage.updated").at(-1)).usage;
+      expect(last.cost_usd_estimate).toBeCloseTo(0.4, 9);
+      expect(last).not.toHaveProperty("incomplete");
+    });
+
+    it("sends the better total also without a next message", async () => {
+      const { launch, end } = late();
+      const run = await interrupted(launch, {});
+      end();
+      await waitFor(() => run.of("usage.updated").length === 2);
+      expect(run.of("usage.updated")[1]?.usage).toMatchObject({ cost_usd_estimate: 0.3 });
+      expect(run.of("usage.updated")[1]?.usage).not.toHaveProperty("incomplete");
+      expect(run.of("turn.ended")).toHaveLength(1);
+    });
+
+    it("tells a cost that comes during the next turn only at its end", async () => {
+      const { launch, end } = late();
+      const run = await interrupted(launch, {});
+      run.session.send(steps(["text", "more"], ["wait"]));
+      await waitFor(() => fake.calls("session/prompt").length === 2);
+      end();
+      await sleep(100);
+      expect(run.of("usage.updated")).toHaveLength(1);
+      await run.session.interrupt();
+      await run.turn(2);
+      expect(run.of("usage.updated").at(-1)?.usage.cost_usd_estimate).toBeCloseTo(0.4, 9);
+    });
+
+    it.each([
+      ["when the answer ended without one", true, 30_000],
+      ["when the answer does not end in time", false, 50],
+    ])("still refuses the next message %s", async (_name, ends, cost_ms) => {
+      const { launch, end } = late();
+      const run = await interrupted(launch, undefined, { cost_ms });
+      if (ends) end(false);
+      run.session.send(steps());
+      expect(await run.turn(2)).toMatchObject({ outcome: "budget_exceeded", summary: expect.stringContaining("did not say what an earlier answer cost") });
+      expect(fake.calls("session/prompt")).toHaveLength(1);
+    });
+
+    it("ends the wait at an interrupt and at a stop", async () => {
+      const run = await interrupted(late().launch);
+      run.session.send(steps());
+      await sleep(50);
+      await run.session.interrupt();
+      expect((await run.turn(2)).outcome).toBe("interrupted");
+      run.session.send(steps());
+      await sleep(50);
+      await run.session.stop();
+      expect(await run.failed()).toBeNull();
+      expect(run.of("turn.ended")).toHaveLength(2);
+    });
+  });
+
   it("says what the service answered when the message of an error does not", async () => {
     const run = start(steps(["fail", { code: -32603, message: "Internal error", data: { message: "Failed to parse the request body as JSON", http_status: 400 } }]));
     expect((await run.turn(1)).summary).toBe("Grok Build reported an error: Internal error: Failed to parse the request body as JSON (HTTP status 400)");
