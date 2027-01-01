@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeDriver, FIXTURES, loadFixture } from "@brt/testkit";
-import { PREFLIGHT_RUN, PROTOCOL_VERSION, preflightStatus, type Command, type Preflight } from "@brt/protocol";
+import { PREFLIGHT_RUN, PROTOCOL_VERSION, preflightStatus, type Command, type MachineAgent, type Preflight } from "@brt/protocol";
 import { TwgError } from "../forge/jira.ts";
 import type { TicketRef, Tracker } from "../forge/adapters.ts";
 import { loadConfig } from "../config.ts";
@@ -565,6 +565,34 @@ describe("preflight", () => {
       await waitFor(() => gates().length === 2);
       expect(gates()).toEqual(["ok", "warn"]);
       expect(checks).toBe(1);
+    });
+
+    it("connects again with a new hello when a coding agent of the worker becomes ready, and only then", async () => {
+      let agents: MachineAgent[] = [{ name: "grok", version: "1.0.0", ready: false, problem: "no login" }];
+      let looked = 0;
+      start(undefined, {
+        agents_check_ms: 20,
+        agents: {
+          launch: async () => Promise.reject(new Error("not in this test")),
+          list: () => agents,
+          check: async () => (looked++, agents),
+        },
+      });
+      const hellos = () => hub.frames.flatMap((frame) => (frame.type === "hello" ? [frame.agents?.filter((agent) => agent.name !== "claude")] : []));
+      await waitFor(() => hellos().length === 1 && looked >= 5);
+      expect(hellos()).toEqual([agents]);
+      agents = [{ name: "grok", version: "1.0.0", ready: true }];
+      await waitFor(() => hellos().length === 2);
+      const before = looked;
+      await waitFor(() => looked >= before + 5);
+      expect(hellos()).toEqual([[{ name: "grok", version: "1.0.0", ready: false, problem: "no login" }], agents]);
+    });
+
+    it("looks at the coding agents with each preflight", async () => {
+      start({ interval_ms: null }, { agents: { launch: async () => Promise.reject(new Error("not in this test")), list: () => [], check: async () => [{ name: "grok", ready: false, problem: "no login" }] } });
+      await waitFor(() => hub.frames.some((frame) => frame.type === "heartbeat" && frame.preflight !== undefined), 10_000);
+      const sent = hub.frames.find((frame) => frame.type === "heartbeat" && frame.preflight !== undefined);
+      expect((sent as { preflight: Preflight }).preflight.checks).toContainEqual({ id: "agent_grok", status: "warn", message: "no login" });
     });
 
     it("runs no preflight when the config has none", async () => {

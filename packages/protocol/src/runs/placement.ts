@@ -1,3 +1,4 @@
+import { agentProblem, DEFAULT_AGENT, type AgentName, type MachineAgent } from "./agents.ts";
 import { REMOTE_BRANCH_START } from "../wire/commands.ts";
 import { TYPED_TASK } from "./typed-task.ts";
 import { PLAN_STEP, PLAN_WORKSPACE } from "./plan-step.ts";
@@ -27,6 +28,8 @@ export type PlacementRun = {
   follow_up?: boolean | undefined;
   // A run with a plan step needs the capability "plan_step".
   plan?: boolean | undefined;
+  // Absent: Claude.
+  agent?: AgentName | undefined;
   repo: string;
   labels: readonly string[];
   // The machine the run is pinned to, or null when the scheduler chooses.
@@ -50,6 +53,7 @@ export type PlacementMachine = {
   slot_limit?: number | null | undefined;
   capabilities?: readonly string[] | undefined;
   workspace?: string | undefined;
+  agents?: readonly MachineAgent[] | undefined;
 };
 
 export type RepoLimits = {
@@ -190,7 +194,7 @@ export function projectLoads(
 }
 
 // Could this machine take the run if it had a free slot: target, capabilities and labels.
-export const fitsRun = (run: PlacementRun, m: PlacementMachine): boolean => hasTarget(run, m) && hasCapabilities(run, m) && hasAllLabels(m, run.labels);
+export const fitsRun = (run: PlacementRun, m: PlacementMachine): boolean => hasTarget(run, m) && hasCapabilities(run, m) && hasAllLabels(m, run.labels) && agentProblem(run.agent ?? DEFAULT_AGENT, m) === null;
 
 // When a run that waits for a limit starts, in words for the user (the New run form).
 export const LIMIT_WAIT_THEN = {

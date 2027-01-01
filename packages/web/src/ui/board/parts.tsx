@@ -1,6 +1,7 @@
 import { ticketLabel, type Project, type Run } from "@brt/protocol";
 import { ArrowUpRightIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { otherAgent } from "../../agents/title.ts";
 import { mergeMarks } from "../../auto-delivery/merge.ts";
 import { cleanText } from "../../auto-delivery/text.ts";
 import { runTitle } from "../../board/model.ts";
@@ -26,11 +27,12 @@ export function RunName({ run }: { run: Run }) {
 // The link of a run. It covers the whole row; what has an action of its own in the row stands over it (z-10).
 export const COVER = "after:absolute after:inset-0 after:rounded-md focus-visible:outline-0 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ink";
 
-// Where a run belongs and works: its project while every project shows, its repo, its machine, and its preset when that is
-// not the usual one.
+// Where a run belongs and works: its project while every project shows, its repo, its machine, and its agent and preset when
+// they are not the usual ones.
 export function Where({ run, project, machine = true, className }: { run: Run; project?: Project | null | undefined; machine?: boolean | "wide"; className?: string }) {
   const name = useMachineName(run.machine_id);
   const preset = presetLabel(run);
+  const agent = otherAgent(run);
   return (
     <span className={cn("block min-w-0 truncate text-muted", className)}>
       {project !== undefined && (
@@ -54,6 +56,12 @@ export function Where({ run, project, machine = true, className }: { run: Run; p
               <span>no machine</span>
             </>
           )}
+        </span>
+      )}
+      {agent !== null && (
+        <span data-slot="card-agent">
+          , <span className="sr-only">agent </span>
+          {agent}
         </span>
       )}
       {preset !== null && (

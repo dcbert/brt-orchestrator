@@ -14,7 +14,7 @@ Every event travels in an envelope:
 | `origin` | `runner` or `orchestrator`. |
 | `machine_id` | The machine of the run, or null. |
 | `run_id` | The run. |
-| `session_id` | The Claude Code session, or null. |
+| `session_id` | The session of the coding agent, or null. |
 | `agent_id` | The subagent, or null for the main agent of the session (or no agent). |
 | `run_kind` | `prompt`, `ticket` or `terminal`. Absent in events stored before it existed. |
 | `seq` | Counts from 0 per `(run_id, origin)`. The receiver drops duplicates by it after a replay. |
@@ -27,7 +27,7 @@ The API and the feed wrap stored events as `{ cursor, envelope }`. The cursor is
 
 | Type | Meaning |
 |---|---|
-| `session.started` | A Claude Code session started: model, folder, permission mode, Claude Code version, and for ticket runs the stage it works for and whether it is read-only (review). |
+| `session.started` | A session started: model, folder, permission mode, Claude Code version, `agent` and `agent_version` when the coding agent is not Claude, and for ticket runs the stage it works for and whether it is read-only (review). |
 | `message.user` | A message to the session, from a human or from the orchestrator. In a ticket run the server replaces the content of each MEMORY DATA block by one fixed line before it stores the event; see [memory.md](memory.md#storage-and-delete). |
 | `message.assistant` | Text of the assistant. |
 | `tool.started` | A tool call with its name and input. |
@@ -37,7 +37,7 @@ The API and the feed wrap stored events as `{ cursor, envelope }`. The cursor is
 | `agent.ended` | A subagent ended (`completed`, `failed`, `stopped`), with its own usage, tool count, time and context size. |
 | `usage.updated` | Running token and cost total of the session, subagents included. `incomplete: true` when the session ended in the middle of a turn and Claude Code gave no total for it: the real figures are at least these. A stop with a turn open interrupts it first, so its usage usually comes complete, with cost. |
 | `turn.ended` | One result of Claude Code: `success`, `error`, `interrupted`, `max_turns` or `budget_exceeded`. `problem` says why the turn could not run and what to do (the worker has no Claude login); the run takes it as its reason. The session stays usable for a follow-up. |
-| `session.ended` | The session accepts no more messages: `stopped`, `error`, or `closed` (the orchestrator ended it and the run goes on). |
+| `session.ended` | The session accepts no more messages: `stopped`, `error`, or `closed` (the orchestrator ended it and the run goes on). With `error` and no `session_id` the session failed before it started: a ticket run then needs attention with the reason, and a message starts a new session. |
 
 The stats view and `GET /api/runs/:id/stats` (see [rest-api.md](rest-api.md#statistics-of-a-run)) are built from `usage.updated`, `turn.ended` (`duration_ms`), `tool.started`, `tool.finished` (`is_error`), `policy.denied` and the stage events. No event carries them.
 
@@ -100,11 +100,12 @@ A `command.result` with `ok: false` can carry a `code`. A code the server does n
 | Code | Command | What the server does |
 |---|---|---|
 | `at_capacity` | `run.start` | Every slot of the machine is held. The run goes back to the queue. |
+| `agent_not_ready` | `run.start` | The coding agent of the run is missing or not ready on the machine, for example without a login. The run goes back to the queue, and the machine gets no run of this agent until its runner connects again, which it does at once. |
 | `shutting_down` | any | The runner is shutting down. A queued run goes back to the queue; the open command of a ticket run is sent again when the machine reconnects. A message or an interrupt is logged as failed and is not sent again. A run that a person stopped is discarded. |
 | `base_not_fetched` | `run.start` of a ticket run | The default branch could not be fetched. The run waits for a person. |
 | `remote_branch_found` | `run.start` of a ticket run | The run branch is already on the remote. The run waits for a person. |
 
-The runner does not keep a refusal with `at_capacity` or `shutting_down`, so the same command id can be sent again.
+The runner does not keep a refusal with `at_capacity`, `agent_not_ready` or `shutting_down`, so the same command id can be sent again.
 
 ## Who did it
 

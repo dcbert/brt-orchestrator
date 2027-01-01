@@ -1,4 +1,5 @@
 export type { DriverMessage, DriverSession, SessionDriver, StartSessionOptions, WorkspaceAccess } from "@brt/testkit";
+export type { AgentProcess, AgentProfile, LaunchAgent } from "./agents/agent-process.ts";
 export { defaultEnvFile, loadConfig, loadEnvFile, parseEnvFile, type RunnerConfig } from "./config.ts";
 export { EVENTS_BATCH, EVENTS_BATCH_BYTES, MAX_MESSAGE_TEXT, MAX_TOOL_INPUT_JSON, batchEvents, capEvent, guardEvent } from "./hub/event-guard.ts";
 export { AUTH_BACKOFF_MAX_MS, HubClient, closeClass, type HubClientOptions } from "./hub/hub-client.ts";

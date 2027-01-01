@@ -1,4 +1,5 @@
 import { GateResult, REVERT_STEPS, checkScope, uncheckedReasons, onlyTooLarge, type CheckScope, changeRequestWords, deliveryCommandId, mergeCodeText, deliveryLink, emptyDeliveryClaims, foldDeliveryClaims, isAutomaticDecision, originMayWrite, type DiffFile, type DecisionAnswer, type EvaluationDecision, type Finding, type PlanAnswer, type PlanDecision, type GateVerdict, type ReviewReport, type RunState, type SessionReport, type Stage, gateKey } from "@brt/protocol";
+import { agentProgram, otherAgent } from "../agents/title.ts";
 import { actorText } from "../auto-delivery/settings-model.ts";
 import { byPerson } from "../people/model.ts";
 import { isUnknownEvent, type FeedEvent } from "../feed/feed-event.ts";
@@ -17,6 +18,8 @@ export type TranscriptItem =
       model: string;
       cwd: string;
       permissionMode: string;
+      // The program of the session, such as Claude Code, and its version.
+      program: string;
       version: string | undefined;
       // Ticket runs: the stage the session works for.
       stage: Stage | undefined;
@@ -144,7 +147,7 @@ function revertMergeWords(state: string | undefined, code: string | undefined, f
 type ToolItem = Extract<TranscriptItem, { kind: "tool" }>;
 type AgentItem = Extract<TranscriptItem, { kind: "agent" }>;
 
-const SUMMARY_KEYS = ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt", "skill"];
+const SUMMARY_KEYS = ["command", "file_path", "target_file", "path", "pattern", "url", "query", "description", "prompt", "skill", "target_directory"];
 
 export function summarizeToolInput(name: string, input: unknown): string {
   if (typeof input === "string") return firstLine(input);
@@ -297,7 +300,8 @@ export function buildTranscript(events: readonly FeedEvent[]): TranscriptItem[] 
           model: event.model,
           cwd: event.cwd,
           permissionMode: event.permission_mode,
-          version: event.claude_code_version,
+          program: agentProgram(event),
+          version: otherAgent(event) === null ? event.claude_code_version : event.agent_version,
           stage: event.stage,
           readOnly: event.read_only ?? false,
         });

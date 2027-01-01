@@ -1,6 +1,7 @@
 import { hasNoPlan, ACTIVITY_RUN_STATES, hasAutomaticMerge, isVerifyOnly, revertText, revertsEarlier, ticketLabel, type PlanState, type Run, type Usage } from "@brt/protocol";
 import { ArrowLeftIcon, BoxIcon, ChartColumnIcon, ChevronDownIcon, ListChecksIcon, ScrollTextIcon, ShieldBanIcon, WorkflowIcon, type LucideIcon } from "lucide-react";
 import { lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { otherAgent } from "../../agents/title.ts";
 import { mergeHistory, NO_PERSON_APPROVED } from "../../auto-delivery/merge.ts";
 import { planAction, hasChangeRequest, needsYou, needsYouWhy, runTitle, workedMs } from "../../board/model.ts";
 import { personText, runPeople } from "../../people/model.ts";
@@ -19,7 +20,7 @@ import { TooltipProvider } from "../../components/ui/tooltip.tsx";
 import { isUnknownEvent, type FeedEvent } from "../../feed/feed-event.ts";
 import { useMachineName } from "../../fleet/useMachineName.ts";
 import { useFeed, useFeedStore, useNow } from "../../feed/react.tsx";
-import { COST_NOT_COUNTED, INCOMPLETE_NOTE, TURN_NOT_COUNTED, agoLong, atLeast, cost, duration, sentence, shownFolder, tokens, turnOpen, withOpenTurn } from "../../format.ts";
+import { COST_NOT_COUNTED, TURN_NOT_COUNTED, agoLong, atLeast, cost, duration, incompleteNote, sentence, shownFolder, tokens, turnOpen, withOpenTurn } from "../../format.ts";
 import { createGraphBuilder } from "../../graph/build.ts";
 import { cn } from "../../lib/utils.ts";
 import { stationName, stationNow, stationsOf } from "../../line/model.ts";
@@ -66,7 +67,7 @@ import { ActivityLine } from "./RunActivity.tsx";
 import { RunProject } from "../shell/ProjectSwitcher.tsx";
 import { Count } from "../shared/Count.tsx";
 import { useCountTo } from "../shared/useCountTo.ts";
-import { NO_PLAN_LABEL, isFinal, isLive, PresetBadge, StateBadge, TerminalBadge, VerifyBadge } from "../shared/state.tsx";
+import { AgentBadge, NO_PLAN_LABEL, isFinal, isLive, PresetBadge, StateBadge, TerminalBadge, VerifyBadge } from "../shared/state.tsx";
 import { countItems, NewActivityButton, Transcript } from "./Transcript.tsx";
 import { useHeaderSize } from "./useHeaderSize.ts";
 
@@ -499,6 +500,7 @@ function RunHeader({ run, events, tab, node, prepared, compact, back, toggle, no
           {!automatic && <MergeMarks run={run} />}
           {terminal && <TerminalBadge long />}
           {isVerifyOnly(run) ? <VerifyBadge gates={run.verify_gates === true} /> : preset !== null && <PresetBadge name={preset} />}
+          <AgentBadge run={run} />
           <dl className="contents">
             <RunProject run={run} />
             <div className="flex min-w-0 items-baseline gap-x-1">
@@ -744,12 +746,13 @@ function RunDetails({
   const worked = workedMs(run, now);
   const time = worked ?? (isLive(run.state) ? now : Date.parse(run.updated_at)) - Date.parse(run.started_at ?? run.created_at);
   const price = cost(usage?.cost_usd_estimate);
-  const amount = price === null ? null : `${atLeast(usage) || "about "}${price}, an estimate and not a bill${usage?.incomplete ? `. ${INCOMPLETE_NOTE}` : ""}`;
+  const amount = price === null ? null : `${atLeast(usage) || "about "}${price}, an estimate and not a bill${usage?.incomplete ? `. ${incompleteNote(run)}` : ""}`;
   const costFact = withOpenTurn(amount, turnOpen(run), usage?.cost_usd_estimate);
   const forgeRead = [run.pr_checked_at, mergeReadOf(run, run.merge)?.checked_at, ...(run.change_requests ?? []).flatMap((cr) => [cr.checked_at, mergeReadOf(run, cr.merge)?.checked_at])].flatMap((at) => at ?? []).sort().at(-1);
   const facts: DetailFact[] = [
     ...fact("Title", title, (v) => <span className="break-words">{v}</span>),
     ...fact("Run", run.id, (v) => <span className="font-mono">{v}</span>, "detail-run-id"),
+    ...fact("Agent", otherAgent(run)),
     ...fact("Model", model, (v) => <span className="font-mono">{v}</span>),
     ...basesOf(prepared),
     ...fact("Branch", run.branch, mono, "detail-branch"),
@@ -874,6 +877,7 @@ function PrepareView({ run, events, base, plan }: { run: Run; events: readonly F
     ...(machine === null ? [] : [{ label: "Machine", value: machine }]),
     ...base,
     ...fact("Branch", run.branch, (v) => <span className="font-mono break-all">{v}</span>),
+    ...fact("Agent", otherAgent(run)),
     ...fact("Model", run.model, (v) => <span className="font-mono">{v}</span>),
     ...(preset === null ? [] : [{ label: "Preset", value: <IsolatedText value={preset} /> }]),
   ];
@@ -1012,6 +1016,7 @@ function VisualPane({ run, events, tab, node }: { run: Run; events: readonly Fee
               <DrillDown
                 events={visible}
                 graph={graph}
+                agent={run.agent}
                 nodeId={node}
                 onClose={() => select(null)}
                 onSelect={select}

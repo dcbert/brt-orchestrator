@@ -1,11 +1,13 @@
-import { ticketLabel, type Machine, type MachineTraffic, type Project, type Run } from "@brt/protocol";
+import { DEFAULT_AGENT, ticketLabel, type Machine, type MachineAgent, type MachineTraffic, type Project, type Run } from "@brt/protocol";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { TerminalIcon } from "lucide-react";
+import { agentTitle, otherAgent } from "../../agents/title.ts";
 import { DetailPanel } from "../../components/app/detail-panel.tsx";
 import { FactList, type Fact } from "../../components/app/fact-list.tsx";
 import { Mark } from "../../components/app/mark.tsx";
 import { Section } from "../../components/app/section.tsx";
 import { Suggestion, type SuggestionProps } from "../../components/app/suggestion.tsx";
+import { UntrustedText } from "../../components/app/untrusted.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { Input } from "../../components/ui/input.tsx";
 import type { HealthMarker, MachineHealth } from "../../fleet/health.ts";
@@ -147,6 +149,9 @@ export function MachineDetails({
       <span className="text-body text-muted">prompt runs only</span>
     ),
   };
+  // Only when there is more to say than the version of Claude Code.
+  const agents = m.agents?.some((one) => one.name !== DEFAULT_AGENT || !one.ready) ? m.agents : [];
+  const agentsFact: Fact[] = agents.length === 0 ? [] : [{ label: "Agents", testId: "machine-agents", value: <AgentList agents={agents} /> }];
   const labelsFact: Fact = {
     label: "Labels",
     value: <span className="flex flex-wrap gap-x-3 gap-y-1">{m.labels.length === 0 ? <span className="text-muted">none</span> : m.labels.map((l) => <span key={l} className="font-mono [overflow-wrap:anywhere]">{l}</span>)}</span>,
@@ -158,15 +163,19 @@ export function MachineDetails({
     ) : (
       <span className="text-body text-muted">
         runner <span className="font-mono text-fg">{m.runner_version || "?"}</span>
-        <span className="text-muted"> · </span>
-        Claude Code <span className="font-mono text-fg">{m.claude_code_version ?? "unknown"}</span>
+        {agents.length === 0 && (
+          <>
+            <span className="text-muted"> · </span>
+            Claude Code <span className="font-mono text-fg">{m.claude_code_version ?? "unknown"}</span>
+          </>
+        )}
       </span>
     ),
   };
   const sandboxProblem = has("not_confined") || has("sandbox_not_reported");
   const preflightProblem = has("preflight_failed") || has("preflight_warn") || preflightAsked !== null;
   const trafficFact: Fact[] = m.traffic === undefined ? [] : [{ label: "Events", testId: "machine-traffic", value: <TrafficNote traffic={m.traffic} now={now} /> }];
-  const setup = [...(has("traffic") ? trafficFact : []), reposFact, doctorFact, runsFact, labelsFact, ...(sandboxProblem ? [sandboxFact] : []), ...(preflightProblem ? [preflightFact] : [])];
+  const setup = [...(has("traffic") ? trafficFact : []), reposFact, doctorFact, runsFact, ...agentsFact, labelsFact, ...(sandboxProblem ? [sandboxFact] : []), ...(preflightProblem ? [preflightFact] : [])];
   const more = [...(sandboxProblem ? [] : [sandboxFact]), ...(preflightProblem ? [] : [preflightFact]), ...(has("traffic") ? [] : trafficFact), versionsFact];
 
   return (
@@ -448,6 +457,34 @@ export function SandboxFacts({ machine: m, fresh }: { machine: Machine; fresh: b
   );
 }
 
+function AgentList({ agents }: { agents: readonly MachineAgent[] }) {
+  return (
+    <ul className="space-y-1">
+      {agents.map((one) => (
+        <li key={one.name}>
+          {agentTitle(one.name)}
+          {one.version !== undefined && (
+            <>
+              {" "}
+              <UntrustedText value={one.version} className="font-mono" />
+            </>
+          )}
+          {!one.ready && (
+            <span className="block text-muted">
+              Not ready
+              {one.problem !== undefined && (
+                <>
+                  : <UntrustedText value={one.problem} max={300} />
+                </>
+              )}
+            </span>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function TrafficNote({ traffic, now }: { traffic: MachineTraffic; now: number }) {
   const over = traffic.ended_at !== undefined;
   const what = traffic.state === "slowed" ? "Slowed by the server" : "Disconnected by the server";
@@ -479,6 +516,7 @@ function ActiveRun({ id, run }: { id: string; run: Run | undefined }) {
         )}
         <span className="truncate text-fg hover:text-ink">{title}</span>
         {run && <span className="shrink-0 font-mono text-body text-muted">{run.repo}</span>}
+        {run && otherAgent(run) !== null && <span className="shrink-0 text-muted">{otherAgent(run)}</span>}
       </a>
     </li>
   );

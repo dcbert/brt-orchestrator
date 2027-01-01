@@ -17,17 +17,20 @@ export function headroom(max: number, facts: Facts, sid: string): number {
   return given === undefined ? limitRoom(max, facts, sid) : Math.max(0, given - (facts.usage.get(sid)?.cost_usd_estimate ?? 0));
 }
 
-// What ended sessions may have spent above what they reported: all of the budget of one whose cost is not known.
+// What ended sessions, and live ones that get no more work, may have spent above what they reported: all of the budget of
+// one whose cost is not known.
 export function unreported(max: number, facts: Facts): number {
   // A workspace run cannot raise its limit yet, so money nobody can know about would leave it stuck for good.
   if (facts.workspace?.repos !== undefined) return 0;
   let sum = 0;
   for (const sid of facts.session_others.keys()) {
     const usage = facts.usage.get(sid);
+    // unpriced: the agent said its tokens and never a cost.
     // closeTurns marks a session that ended in a turn without its report; one that never got a prompt cost nothing.
-    if (facts.live.has(sid) || (usage?.incomplete !== true && !facts.lost_turns.has(sid))) continue;
+    const unpriced = usage !== undefined && usage.cost_usd_estimate === undefined && usage.incomplete !== true;
+    if ((facts.live.has(sid) && !facts.blocked_sessions.has(sid)) || (usage?.incomplete !== true && !unpriced && !facts.lost_turns.has(sid))) continue;
     // Closed with no prompted turn open: the missing cost is at most one background turn or model call.
-    if (facts.replaced_sessions.has(sid) && !facts.lost_turns.has(sid) && !facts.unsound_sessions.has(sid)) continue;
+    if (!unpriced && facts.replaced_sessions.has(sid) && !facts.lost_turns.has(sid) && !facts.unsound_sessions.has(sid)) continue;
     // It started without a limit, so no amount can be assumed.
     if (facts.session_budget.has(sid) && facts.session_budget.get(sid) === undefined) continue;
     // A start after a lost session was given money beside what that one may have spent: the two add up.

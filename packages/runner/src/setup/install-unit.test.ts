@@ -166,6 +166,27 @@ describe("install-runner.sh unit values", () => {
     }
   });
 
+  it("says whether Grok Build has a login, and does not ask for one", () => {
+    writeFileSync(join(binDir, "grok"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const without = run(["--server", "wss://h:1", "--token", "t", "--machine-id", "m"]);
+    expect(without.status, without.stderr).toBe(0);
+    expect(without.stdout + without.stderr).toContain("grok is installed and has no login");
+    mkdirSync(join(home, ".grok"));
+    writeFileSync(join(home, ".grok/auth.json"), '{"a": {"key": "secret-key"}}');
+    const found = run(["--server", "wss://h:1", "--token", "t", "--machine-id", "m"]);
+    expect(found.stdout).toContain("grok is installed and has a login");
+    expect(found.stdout + found.stderr).not.toContain("secret-key");
+  });
+
+  // ProtectSystem=strict leaves only the home folder writable: Grok renews its login there.
+  it("gives the system user Grok Build as a program of root and its login in its own home", () => {
+    const { stdout } = run(["--system"]);
+    expect(stdout).toContain("sudo /opt/brt-orchestrator/deploy/worker-agents.sh /usr/local/bin grok\n");
+    expect(stdout).toContain("sudo -u brt -H env GROK_DISABLE_AUTOUPDATER=1 grok login --device-auth\n");
+    expect(systemUnit(stdout)).toMatch(/^Environment=HOME=\/var\/lib\/brt$/m);
+    expect(systemUnit(stdout)).toMatch(/^ReadWritePaths=\/var\/lib\/brt$/m);
+  });
+
   it("sees the claude login when claude writes more after the status", () => {
     writeFileSync(join(binDir, "claude"), `#!/bin/sh\n[ "$1" = auth ] && echo '{"loggedIn": true}' && sleep 0.2\necho 2.0.0\n`);
     const result = run(["--server", "wss://h:1", "--token", "t", "--machine-id", "m"]);

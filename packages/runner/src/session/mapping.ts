@@ -11,6 +11,16 @@ export interface MappedEvent {
   event: Event;
 }
 
+// What the runner needs of the mapper of a session, whatever agent it runs.
+export interface EventMapper {
+  session_id: string | null;
+  claude_code_version?: string | undefined;
+  markInterrupted(): void;
+  map(message: DriverMessage): MappedEvent[];
+  cutTurnUsage(): Usage | null;
+  flushHeld(): MappedEvent[];
+}
+
 interface AgentCall {
   input: Record<string, unknown>;
   caller: string | null;
@@ -118,7 +128,7 @@ export const claudeLoginProblem = (env: Record<string, string | undefined>): str
 const saysNotLoggedIn = (message: DriverMessage): boolean => message.is_error === true && (str(message.result)?.startsWith("Not logged in · Please run /login") ?? false);
 
 // Turns raw SDK messages of one session into protocol events. One instance per session: it keeps the subagent tree.
-export class SessionMapper {
+export class SessionMapper implements EventMapper {
   session_id: string | null = null;
   claude_code_version: string | undefined;
   private started = false;

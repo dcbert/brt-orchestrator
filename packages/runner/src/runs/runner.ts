@@ -2,8 +2,13 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AT_CAPACITY, COMMAND_SEEN, MEMORY, Id, SHUTTING_DOWN, SpoolState, BASE_NOT_FETCHED, BASE_MERGE_AT_WORK, forgeProjectOf, REMOTE_BRANCH_FOUND, runBranchProblem, PROTOCOL_VERSION, formatLogLine, type LogLevel as ProtocolLogLevel, PREFLIGHT_RUN_ERRORS, TYPED_PUSH_REFUSAL, isLocalProject, REPO_ALIAS_PATTERN, runExistsError, workHoldsSlot, type Command, type Event, type Preflight, type RepoSandbox, type RunKind, type RunnerFrame, type ServerFrame, type Stage, type RepoRemote } from "@brt/protocol";
+import { agentProblem, agentRefusal, AGENT_NOT_READY, AT_CAPACITY, DEFAULT_AGENT, COMMAND_SEEN, MEMORY, Id, SHUTTING_DOWN, SpoolState, BASE_NOT_FETCHED, BASE_MERGE_AT_WORK, forgeProjectOf, REMOTE_BRANCH_FOUND, runBranchProblem, PROTOCOL_VERSION, formatLogLine, type LogLevel as ProtocolLogLevel, PREFLIGHT_RUN_ERRORS, TYPED_PUSH_REFUSAL, isLocalProject, REPO_ALIAS_PATTERN, runExistsError, workHoldsSlot, type AgentName, type AgentRun, type Command, type Event, type MachineAgent, type Preflight, type RepoSandbox, type RunKind, type RunnerFrame, type ServerFrame, type Stage, type RepoRemote } from "@brt/protocol";
 import { RESUME_FAILED, type SessionDriver, type StartSessionOptions } from "@brt/testkit";
+import { createAcpDriver } from "../agents/acp-driver.ts";
+import { ACP_NOTE } from "../agents/acp-driver.ts";
+import { AcpMapper } from "../agents/acp-mapper.ts";
+import type { LaunchAgent } from "../agents/agent-process.ts";
+import { AGENT_PROFILES, agentSandboxNote, agentTitle, instructionPaths } from "../agents/profiles.ts";
 import { createForge, createTracker, trackerRefusal, type ForgeOptions, type Tracker } from "../forge/adapters.ts";
 import { DEFAULT_PREFLIGHT_INTERVAL_MS, type RunnerConfig } from "../config.ts";
 import { batchEvents } from "../hub/event-guard.ts";
@@ -49,9 +54,14 @@ import { sessionCleanup } from "./session-cleanup.ts";
 export const RUNNER_VERSION = "0.1.0";
 export const RETENTION_SWEEP_MS = 60 * 60_000;
 const SHUTDOWN_WAIT_MS = 5_000;
+// For a session of another agent, when the runner ends. Its sandbox ends with the runner in any case.
+const SHUTDOWN_SESSION_MS = 10_000;
+// The longest time that the events of another agent keep everything else in the runner waiting.
+const PUMP_SLICE_MS = 10;
 // Deleting a spool file and starting it again costs several fsyncs, so a run at work keeps its file between two events.
 const SPOOL_DROP_MS = 2_000;
 const GATES_CHECK_MS = 15_000;
+const AGENTS_CHECK_MS = 60_000;
 export const STOP_INTERRUPT_WAIT_MS = 4_000;
 const bashTimeoutNote = (ms: number | null): string =>
   ms === null
@@ -88,6 +98,14 @@ export interface RunnerOptions {
   repos: RepoMap;
   // Defaults to the Claude Agent SDK driver. Tests pass the fake driver from @brt/testkit.
   driver?: SessionDriver;
+  // The coding agents besides Claude. Absent: Claude only.
+  agents?: {
+    launch: LaunchAgent;
+    // What the hello says of them. Read at each hello and before each start.
+    list: () => readonly MachineAgent[];
+    // Looks again: every minute and with each preflight.
+    check?: () => Promise<readonly MachineAgent[]>;
+  };
   // Folder whose kit files (.claude/agents, .claude/skills, AGENTS.md, CLAUDE.md) each run workspace gets.
   kit_root?: string | null;
   // Folder with agent-docs/workflow.env, gates.json and hooks/commit-msg, for ticket runs. Defaults to kit_root.
@@ -102,6 +120,8 @@ export interface RunnerOptions {
   workspaces?: WorkspaceManager;
   // Time between two workspace retention sweeps. Defaults to RETENTION_SWEEP_MS.
   sweep_ms?: number;
+  // How long the end of the runner waits for a session of another agent. Defaults to SHUTDOWN_SESSION_MS.
+  shutdown_session_ms?: number;
   // How long a stop in the middle of a turn waits for the result of its interrupt. Defaults to STOP_INTERRUPT_WAIT_MS.
   stop_interrupt_wait_ms?: number;
   // How long a command waits for the processes of a killed session to end. Default COMMAND_WAIT_MS.
@@ -121,6 +141,8 @@ export interface RunnerOptions {
   doctor_check_ms?: number;
   // Time between two looks at gates.json for the preflight. Defaults to GATES_CHECK_MS.
   gates_check_ms?: number;
+  // Time between two looks at the other coding agents. Defaults to AGENTS_CHECK_MS.
+  agents_check_ms?: number;
   // What confines the commands of a run. Absent or null: nothing (resolveSandbox decides at start).
   sandbox?: ResolvedSandbox | null;
   // Names of BRT_SETUP_ENV that setup steps also get (parseSetupEnvNames).
@@ -145,6 +167,15 @@ export function createRunner(options: RunnerOptions): Runner {
   const { config, repos } = options;
   const sandbox = options.sandbox ?? null;
   const driver = options.driver ?? createSdkDriver(sandbox?.sessions ? sandbox.context : null);
+  const agentDrivers = new Map<AgentName, SessionDriver>([["claude", driver]]);
+  if (options.agents) for (const profile of Object.values(AGENT_PROFILES)) agentDrivers.set(profile.name, createAcpDriver(options.agents.launch, profile));
+  // Why this runner does not start a session of this agent for this run, or null.
+  const agentRefused = (agent: AgentName, run: AgentRun): { error: string; code?: string } | null => {
+    const refusal = agentRefusal(agent, run);
+    if (refusal !== null) return { error: refusal };
+    const problem = agentProblem(agent, { agents: options.agents?.list() });
+    return problem === null ? null : { error: `machine ${config.machine_id} cannot run ${agentTitle(agent)}: ${problem}`, code: AGENT_NOT_READY };
+  };
   const log = options.log ?? ((level: LogLevel, message: string, runId?: string) => console.error(formatLogLine(level, message, runId)));
   const workspaceRoot = options.workspace_root === undefined ? (options.kit_root ?? null) : options.workspace_root;
   const tools = { gh: options.gh ?? "gh", glab: options.glab ?? "glab", twg: options.twg ?? "twg" };
@@ -209,6 +240,9 @@ export function createRunner(options: RunnerOptions): Runner {
     timer: null,
   };
   let gatesTimer: NodeJS.Timeout | null = null;
+  let agentsTimer: NodeJS.Timeout | null = null;
+  // What the last hello said of the other coding agents.
+  let agentsTold: string | null = null;
   let doctorUnsent = false;
   const doctor =
     config.idle_doctor === undefined
@@ -295,6 +329,8 @@ export function createRunner(options: RunnerOptions): Runner {
       }
       if (remotes.length > 0) hello.repo_remotes = remotes;
       if (claudeCodeVersion) hello.claude_code_version = claudeCodeVersion;
+      if (options.agents) agentsTold = JSON.stringify(options.agents.list());
+      if (options.agents) hello.agents = [{ name: "claude", ...(claudeCodeVersion ? { version: claudeCodeVersion } : {}), ready: true }, ...options.agents.list().filter(({ name }) => name !== "claude")];
       const confined = { gates: sandbox?.gates != null, sessions: sandbox?.sessions === true, dedicated_user: config.dedicated_user === true, ...gateSandboxMode(sandbox) };
       if (confined.gates || confined.sessions || confined.dedicated_user) hello.sandbox = confined;
       if (preflight.last !== null) hello.preflight = preflight.last;
@@ -389,6 +425,7 @@ export function createRunner(options: RunnerOptions): Runner {
         tracker_for: (name, trackerOptions) => trackerFor(name, trackerOptions),
         sandbox,
         ...(options.claude_check ? { claude_check: options.claude_check } : {}),
+        ...(options.agents?.check ? { agents_check: options.agents.check } : {}),
         timeout_ms: Math.min(config.fetch_timeout_ms, PREFLIGHT_TIMEOUT_MS),
         ...(config.preflight?.ticket !== undefined ? { ticket: config.preflight.ticket } : {}),
         ...(config.tracker !== undefined ? { tracker: config.tracker } : {}),
@@ -400,10 +437,25 @@ export function createRunner(options: RunnerOptions): Runner {
       preflight.unsent = true;
       // Not sent (no welcome yet, or offline): a later heartbeat or the next hello carries it.
       if (!hub.send(heartbeat())) preflight.unsent = true;
+      tellAgents();
       return true;
     } catch (err) {
       log("warn", `the preflight stopped: ${errorText(err)}`);
       return false;
+    }
+  }
+
+  // Only a hello tells the server of the agents, and only it places a run on a worker whose agent is ready.
+  function tellAgents(): void {
+    if (agentsTold !== null && JSON.stringify(options.agents?.list()) !== agentsTold) hub.greetAgain("the coding agents of this worker changed");
+  }
+
+  async function refreshAgents(): Promise<void> {
+    try {
+      await options.agents?.check?.();
+      if (!shuttingDown) tellAgents();
+    } catch (err) {
+      log("warn", `the check of the coding agents stopped: ${errorText(err)}`);
     }
   }
 
@@ -549,13 +601,37 @@ export function createRunner(options: RunnerOptions): Runner {
     workspaces.touch(live.run_id);
   }
 
+  const knownSession = ({ record }: TicketRun, id: string | null): boolean =>
+    id !== null && [...(record.sessions ?? []).map((one) => one.session_id), ...(record.implement_sessions ?? []), ...(record.plan_sessions ?? [])].includes(id);
+
   async function pump(live: LiveSession): Promise<void> {
+    // Each event is flushed to the disk, and another agent can send thousands of them at once.
+    const other = live.agent !== "claude";
+    let since = performance.now();
+    const breathe = async (): Promise<void> => {
+      if (performance.now() - since < PUMP_SLICE_MS) return;
+      await new Promise((resolve) => setImmediate(resolve));
+      since = performance.now();
+    };
     try {
       for await (const message of live.session.messages) {
+        if (other) await breathe();
         if (live.ended) continue;
+        if (message.type === ACP_NOTE) {
+          emit(live, null, { type: "log", level: "warn", message: String(message.text) });
+          continue;
+        }
         // The driver starts over without the conversation: it reads the full instruction.
         if (message.type === RESUME_FAILED) live.heldPrompt = live.fullPrompt;
-        for (const mapped of live.mapper.map(message)) {
+        const events = live.mapper.map(message);
+        if (live.agent !== "claude" && live.ticket && events.some(({ event }) => event.type === "session.started") && knownSession(live.ticket, live.mapper.session_id)) {
+          // No event of this session may look like one of the other.
+          live.mapper.session_id = null;
+          throw new Error(`${agentTitle(live.agent)} gave its session the id of an earlier session of this run`);
+        }
+        for (const mapped of events) {
+          if (other) await breathe();
+          if (other && live.ended) break;
           if (mapped.event.type === "session.started" && live.stage) {
             mapped.event.stage = live.stage;
             mapped.event.read_only = live.read_only;
@@ -580,9 +656,11 @@ export function createRunner(options: RunnerOptions): Runner {
           }
         }
       }
-      end(live, "error", "the Claude Code session ended without a stop");
+      end(live, "error", `the ${agentTitle(live.agent)} session ended without a stop`);
     } catch (err) {
       end(live, "error", errorText(err));
+      // The error may be of the mapping, with the agent still at work.
+      if (live.agent !== "claude") await live.session.stop().catch((cause: unknown) => log("warn", `run ${live.run_id}: the session could not be stopped: ${errorText(cause)}`, live.run_id));
     }
   }
 
@@ -618,15 +696,18 @@ export function createRunner(options: RunnerOptions): Runner {
   function startSession(
     runId: string,
     start: StartSessionOptions,
-    meta: { stage: Stage | null; read_only: boolean; ticket: TicketRun | null; source: "human" | "orchestrator"; command?: string },
+    meta: { agent: AgentName; stage: Stage | null; read_only: boolean; ticket: TicketRun | null; source: "human" | "orchestrator"; command?: string },
   ): LiveSession {
     // The hook config sends BRT_RUN_ID back, so the hook listener can tell this session from a terminal one.
     const promptUuid = randomUUID();
-    const session = driver.start({ ...start, prompt_uuid: promptUuid, env: { ...start.env, BRT_RUN_ID: runId } });
+    const agentDriver = agentDrivers.get(meta.agent);
+    if (agentDriver === undefined) throw new Error(`this runner has no ${agentTitle(meta.agent)}`);
+    const session = agentDriver.start({ ...start, prompt_uuid: promptUuid, env: { ...start.env, BRT_RUN_ID: runId } });
     const live: LiveSession = {
       run_id: runId,
       session,
-      mapper: new SessionMapper(),
+      mapper: meta.agent === "claude" ? new SessionMapper() : new AcpMapper(meta.agent),
+      agent: meta.agent,
       heldPrompt: start.resume?.prompt ?? start.prompt,
       fullPrompt: start.prompt,
       promptSource: meta.source,
@@ -694,7 +775,7 @@ export function createRunner(options: RunnerOptions): Runner {
     // Without a workspace the file tools may not write anywhere.
     if (!readOnly) start.workspace = { root: workspace.path, protected: protectedFiles };
     try {
-      const live = startSession(runId, start, { stage: null, read_only: readOnly, ticket: null, source: "human" });
+      const live = startSession(runId, start, { agent: DEFAULT_AGENT, stage: null, read_only: readOnly, ticket: null, source: "human" });
       active.set(runId, live);
     } catch (err) {
       return ended("error", `the Claude Code session could not start: ${errorText(err)}`);
@@ -893,6 +974,11 @@ export function createRunner(options: RunnerOptions): Runner {
       await stopSession(other, "a new session of this stage takes its place", "closed");
     }
     const { record } = run;
+    const agent = record.agent ?? DEFAULT_AGENT;
+    if (command.agent !== undefined && command.agent !== agent) return { ok: false, error: `run ${command.run_id} was started with ${agentTitle(agent)}, so it gets no session of ${agentTitle(command.agent)}` };
+    const unfit = agentRefused(agent, { kind: "ticket", typed: record.typed });
+    if (unfit !== null) return { ok: false, error: unfit.error };
+    const claude = agent === "claude";
     const commands = command.read_only ? [] : record.repos ? workspaceSessionCommands(record.repos) : sessionGateCommands(record.gates);
     const general = !command.read_only && command.stage === "implement";
     const networkOf = (gates: TicketRecord["gates"]) => sandbox?.gates == null || (sandbox.gate_network && gates?.sandbox?.network !== false);
@@ -904,7 +990,11 @@ export function createRunner(options: RunnerOptions): Runner {
     const gitIndex = general && record.repos === undefined;
     const index = gitIndex ? ` ${GIT_INDEX_NOTE}` : "";
     const shell = readOnlyShellNote({ commands: commands.length > 0, git_index: gitIndex, clones: record.repos !== undefined });
-    const withNotes = (text: string): string =>
+    const agentNotes = (text: string): string => {
+      const notes = agentSandboxNote({ write: !command.read_only, network: networkOf(record.gates) });
+      return command.read_only ? `${text}\n\n${notes}` : `${text}\n\n${notes} ${gatesNote(checks)}${commands.length > 0 ? ` The gate commands are: ${listed}.` : ""}`;
+    };
+    const claudeNotes = (text: string): string =>
       general && sandbox?.sessions
         ? `${text}\n\n${SANDBOXED_SHELL_NOTE} ${gatesNote(checks)}${commands.length > 0 ? ` The gate commands are: ${listed}.` : ""}\n${timeoutNote}`
         : commands.length > 0
@@ -912,18 +1002,20 @@ export function createRunner(options: RunnerOptions): Runner {
           : gitIndex
             ? `${text}\n\n${GIT_INDEX_NOTE}\n\n${shell}`
             : `${text}\n\n${shell}`;
+    const withNotes = claude ? claudeNotes : agentNotes;
     const start: StartSessionOptions = { cwd: record.path, model: command.model ?? record.model, limits: command.limits, prompt: withNotes(command.prompt), run_dir: record.run_dir };
     const earlier = command.resume;
     if (earlier !== undefined) {
       if (record.implement_sessions?.includes(earlier.session_id) || record.plan_sessions?.includes(earlier.session_id)) start.resume = { session_id: earlier.session_id, prompt: withNotes(earlier.prompt) };
       else emitFor(command.run_id, null, null, { type: "log", level: "warn", message: resumeFailedText("this machine does not know it as a session of this run") });
     }
-    if (general) start.general_shell = true;
+    if (general && claude) start.general_shell = true;
     start.git_clones = record.repos ? record.repos.map((repo) => repo.path) : [record.path];
-    if (bashTimeout !== null) start.bash_timeout_ms = bashTimeout;
+    if (bashTimeout !== null && claude) start.bash_timeout_ms = bashTimeout;
     let live: LiveSession | null = null;
     // The ids come from this session, never from the input of a tool call.
-    if (command.memory?.tools === true) start.memory = (op, input) => memory.ask(command.run_id, live === null || live.ended || live.stopping ? null : live.mapper.session_id, op, input);
+    // Another agent has no tools for it.
+    if (command.memory?.tools === true && claude) start.memory = (op, input) => memory.ask(command.run_id, live === null || live.ended || live.stopping ? null : live.mapper.session_id, op, input);
     start.after_bash = (call) => afterBash(run, live, call);
     if (!command.read_only) {
       const out = join(record.run_dir, "out", "session");
@@ -931,11 +1023,13 @@ export function createRunner(options: RunnerOptions): Runner {
       start.workspace = { root: record.path, protected: record.protected };
       if (record.repos) start.workspace.clones = record.repos.map((repo) => repo.path);
       start.env = { BRT_OUT: out };
-      start.allowed_commands = commands;
+      if (claude) start.allowed_commands = commands;
       const homeOf = (settings: RepoSandbox | undefined): string[] => (settings ? (sandbox?.gates?.homeReads?.(settings) ?? []) : []);
       const repoHome = record.repos ? [...new Set(record.repos.flatMap((repo) => homeOf(repo.gates?.sandbox)))] : homeOf(record.gates?.sandbox);
       if (repoHome.length > 0) start.home_read = repoHome;
-      const caches = general && sandbox?.sessions ? (sandbox.gates?.runCaches?.(record.run_dir) ?? []) : [];
+      // Claude Code keeps the home folder of the runner and only its shell gets this one. The home
+      // folder of another agent, with its caches, is made by its sandbox.
+      const caches = claude && general && sandbox?.sessions ? (sandbox.gates?.runCaches?.(record.run_dir) ?? []) : [];
       if (sandbox && caches.length > 0) {
         try {
           const made = await makeSessionHome(record.run_dir, sandbox.context.home, caches, [...(sandbox.context.home_read ?? []), ...repoHome], {
@@ -959,13 +1053,14 @@ export function createRunner(options: RunnerOptions): Runner {
     }
     // After the copy: a link of the clone can lead somewhere else by then.
     const nested = claudePaths(record.claude_nested ?? {});
-    if (nested.length > 0) start.deny_write = withLinkTargets(record.path, nested.map((rel) => join(record.path, rel)));
+    const fixed = [...nested, ...(claude ? [] : instructionPaths(agent).filter((rel) => existsSync(join(record.path, rel))))];
+    if (fixed.length > 0) start.deny_write = withLinkTargets(record.path, fixed.map((rel) => join(record.path, rel)));
     cleanup.beforeSession(run);
     try {
-      live = startSession(command.run_id, start, { stage: command.stage, read_only: command.read_only, ticket: run, source: "orchestrator", command: commandId });
+      live = startSession(command.run_id, start, { agent, stage: command.stage, read_only: command.read_only, ticket: run, source: "orchestrator", command: commandId });
       run.sessions.add(live);
     } catch (err) {
-      return { ok: false, error: `the Claude Code session could not start: ${errorText(err)}` };
+      return { ok: false, error: `the ${agentTitle(agent)} session could not start: ${errorText(err)}` };
     }
     workspaces.touch(command.run_id);
     return { ok: true };
@@ -998,6 +1093,8 @@ export function createRunner(options: RunnerOptions): Runner {
             (why === BASE_NOT_FETCHED && command.allow_unfetched_base === true) ||
             (why === REMOTE_BRANCH_FOUND && (command.from_remote_branch === true || command.branch !== undefined)));
         if (spool.nextSeq(runId) > 0 && !again) return { ok: false, error: runExistsError(runId) };
+        const unfit = agentRefused(command.agent ?? DEFAULT_AGENT, { kind: command.kind, typed: command.kind === "ticket" && command.task !== undefined });
+        if (unfit !== null) return { ok: false, ...unfit };
         const workspace = command.kind === "ticket" ? command.workspace : undefined;
         // A workspace run with a ticket key names no repo: `repo` is the workspace name.
         const source = workspace === undefined ? repos.get(command.repo) : "";
@@ -1184,7 +1281,7 @@ export function createRunner(options: RunnerOptions): Runner {
     }
   }
 
-  const notKept = (result: CommandResult): boolean => result.code === AT_CAPACITY || result.code === SHUTTING_DOWN;
+  const notKept = (result: CommandResult): boolean => result.code === AT_CAPACITY || result.code === AGENT_NOT_READY || result.code === SHUTTING_DOWN;
 
   function answer(commandId: string, result: CommandResult): void {
     const frame: RunnerFrame = { type: "command.result", command_id: commandId, ok: result.ok };
@@ -1226,7 +1323,7 @@ export function createRunner(options: RunnerOptions): Runner {
       inFlight.set(commandId, running);
       const result = await running;
       if (closed) return;
-      if (result.code !== AT_CAPACITY) {
+      if (result.code !== AT_CAPACITY && result.code !== AGENT_NOT_READY) {
         if (!notKept(result)) results.set(commandId, result);
         // Without the command id no runner, also an older one, reads the line as the answer of this command.
         const line: Record<string, unknown> = notKept(result) ? { ...result } : { command_id: commandId, ...result };
@@ -1238,7 +1335,10 @@ export function createRunner(options: RunnerOptions): Runner {
         appendFileSync(join(config.state_dir, "commands.jsonl"), `${JSON.stringify(line)}\n`);
       }
       inFlight.delete(commandId);
-      return answer(commandId, result);
+      answer(commandId, result);
+      // After the answer: the server takes it before the connection closes.
+      if (result.code === AGENT_NOT_READY) tellAgents();
+      return;
     }
     answer(commandId, await running);
   }
@@ -1266,6 +1366,10 @@ export function createRunner(options: RunnerOptions): Runner {
       remotes = repoRemotes(repos, workflowInfo());
       doctor?.start();
       hub.start();
+      if (options.agents?.check) {
+        agentsTimer = setInterval(() => void refreshAgents(), options.agents_check_ms ?? AGENTS_CHECK_MS);
+        agentsTimer.unref();
+      }
       if (config.preflight) {
         void runPreflightNow();
         gatesTimer = setInterval(refreshGates, options.gates_check_ms ?? GATES_CHECK_MS);
@@ -1319,6 +1423,7 @@ export function createRunner(options: RunnerOptions): Runner {
       if (sweepTimer) clearInterval(sweepTimer);
       if (preflight.timer) clearInterval(preflight.timer);
       if (gatesTimer) clearInterval(gatesTimer);
+      if (agentsTimer) clearInterval(agentsTimer);
       shuttingDown = true;
       await hookStarted;
       await hookListener?.close();
@@ -1327,7 +1432,7 @@ export function createRunner(options: RunnerOptions): Runner {
       for (const runId of [...preparing.keys()]) stopPreparing(runId, SHUT_DOWN);
       const sessions = [...active.values(), ...[...tickets.values()].flatMap((run) => [...run.sessions])];
       for (const run of tickets.values()) run.abort.abort(SHUT_DOWN);
-      await Promise.all(sessions.map((live) => stopSession(live, SHUT_DOWN)));
+      await Promise.all(sessions.map((live) => (live.agent === "claude" ? stopSession(live, SHUT_DOWN) : Promise.race([stopSession(live, SHUT_DOWN), new Promise((resolve) => setTimeout(resolve, options.shutdown_session_ms ?? SHUTDOWN_SESSION_MS).unref())]))));
       // Gates stop at once; a git or gh call of a delivery or of a run being prepared may not. Its progress is saved
       // step by step, and a command still at work writes its result to the state folder when it ends.
       const chains = Promise.all([...[...tickets.values()].flatMap((run) => [run.chain, run.commenting ?? Promise.resolve()]), ...inFlight.values(), ...launches, reverts.stop(), doctor?.stop()]);

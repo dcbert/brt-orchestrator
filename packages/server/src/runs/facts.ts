@@ -1,7 +1,7 @@
 import { forgeAct, stopAct, type StoppedDelivery } from "./earlier-delivery.ts";
 import { choiceText, entryKey, equalEntries, reportEntries } from "./kept-answers.ts";
 import { answerLine } from "./prompts.ts";
-import { BASE_NOT_FETCHED_HINT, findCredentials, type CredentialHit, isMemoryTool, GateResult, deliveryLink, emptyDeliveryClaims, foldDeliveryClaims, isAutomaticDecision, isFinalRunState, deliveryCommandId, originMayWrite, type DeliveryClaims, sameRepoTrees, type BlockersSentToFix, type DecisionInput, type DecisionPerson, type Event, type RoundRepo, type EventEnvelope, type Finding, type MergeForgeRead, type MergeMethod, type PersonActionKind, type ReviewReport, type Run, type RunState, type SessionReport, type Stage, type Usage, emptyPlanState, foldPlan, type PlanState } from "@brt/protocol";
+import { BASE_NOT_FETCHED_HINT, DEFAULT_AGENT, findCredentials, type CredentialHit, isMemoryTool, GateResult, deliveryLink, emptyDeliveryClaims, foldDeliveryClaims, isAutomaticDecision, isFinalRunState, deliveryCommandId, originMayWrite, type DeliveryClaims, sameRepoTrees, type BlockersSentToFix, type DecisionInput, type DecisionPerson, type Event, type RoundRepo, type EventEnvelope, type Finding, type MergeForgeRead, type MergeMethod, type PersonActionKind, type ReviewReport, type Run, type RunState, type SessionReport, type Stage, type Usage, emptyPlanState, foldPlan, type PlanState } from "@brt/protocol";
 import { forgeRead } from "./forge-read.ts";
 
 export type EventOf<T extends Event["type"]> = Extract<Event, { type: T }>;
@@ -16,8 +16,9 @@ export type RoundFacts = {
 };
 
 // counted: the turn ended a prompt the session was seen to receive. A turn without one (a background agent that
-// finished, for example) neither ends a stage nor carries a report.
-export type TurnFact = { session_id: string; outcome: EventOf<"turn.ended">["outcome"]; text: string | undefined; counted: boolean; problem?: string };
+// finished, for example) neither ends a stage nor carries a report. refused: why an agent other than Claude did not get
+// the prompt, which is about its cost.
+export type TurnFact = { session_id: string; outcome: EventOf<"turn.ended">["outcome"]; text: string | undefined; counted: boolean; problem?: string; refused?: string };
 
 export type OpenStage = {
   stage: Stage;
@@ -199,10 +200,16 @@ export type Facts = {
   replaced_sessions: Set<string>;
   // Sessions whose reported cost misses a part of a prompted turn.
   unsound_sessions: Set<string>;
+  // The sessions of an agent other than Claude, and those of them whose runner sends no more message because it does not
+  // know what an earlier turn cost.
+  other_agents: Set<string>;
+  blocked_sessions: Set<string>;
   review_session: string | null;
   live: Set<string>;
   // The implement and review sessions that ended by themselves since the last stage.started.
   lost_sessions: Map<string, EventOf<"session.ended">>;
+  // The session of the open stage failed before it had an id, so lost_sessions cannot name it.
+  failed_start: EventOf<"session.ended"> | undefined;
   // Those of them of which the server only knows that the end of the last turn is among the lost events.
   lost_turns: Set<string>;
   // How many runner events the server knows to be lost, for the whole run.
@@ -453,9 +460,12 @@ export const emptyFacts = (): Facts => ({
   implement_sessions: new Set(),
   replaced_sessions: new Set(),
   unsound_sessions: new Set(),
+  other_agents: new Set(),
+  blocked_sessions: new Set(),
   review_session: null,
   live: new Set(),
   lost_sessions: new Map(),
+  failed_start: undefined,
   lost_turns: new Set(),
   lost_events: 0,
   usage: new Map(),
@@ -600,6 +610,8 @@ export function foldFacts(facts: Facts, envelope: EventEnvelope): void {
         if (given !== undefined) facts.session_given.set(sid, given);
       }
       facts.live.add(sid);
+      if ((event.agent ?? DEFAULT_AGENT) !== DEFAULT_AGENT) facts.other_agents.add(sid);
+      facts.failed_start = undefined;
       facts.session_others.set(sid, sumUsage([...facts.usage].flatMap(([other, usage]) => (other === sid ? [] : [usage])))?.cost_usd_estimate ?? 0);
       // A change is refused while a session.start may be on its way, so this is the limit the start carried.
       if (facts.cost_limit !== undefined) facts.session_budget.set(sid, facts.cost_limit);
@@ -616,7 +628,11 @@ export function foldFacts(facts: Facts, envelope: EventEnvelope): void {
       break;
     }
     case "session.ended": {
-      if (sid === null) break;
+      if (sid === null) {
+        // Every other session that can end has an id. A stop is not an error: the start is sent again, or nothing follows.
+        if (event.outcome === "error" && facts.stage?.open === true) facts.failed_start = event;
+        break;
+      }
       facts.live.delete(sid);
       if (event.outcome === "closed") facts.replaced_sessions.add(sid);
       // The cost of a turn that got no result is not in what the session reported.
@@ -668,6 +684,10 @@ export function foldFacts(facts: Facts, envelope: EventEnvelope): void {
       const open = facts.open_turns.get(sid) ?? 0;
       const turn: TurnFact = { session_id: sid, outcome: event.outcome, text: facts.turn_text.get(sid), counted: open > 0 };
       if (event.problem !== undefined) turn.problem = event.problem;
+      if (event.outcome === "budget_exceeded" && facts.other_agents.has(sid)) {
+        if (event.summary !== undefined) turn.refused = event.summary;
+        if (facts.usage.get(sid)?.incomplete === true) facts.blocked_sessions.add(sid);
+      }
       // The Interrupt button leaves no event of its own; the cost stop interrupts too. Either only makes it stricter.
       if (event.outcome === "interrupted") facts.person_actions.push({ kind: "interrupted", at });
       facts.turns.push(turn);
@@ -687,11 +707,15 @@ export function foldFacts(facts: Facts, envelope: EventEnvelope): void {
       }
       break;
     }
-    case "usage.updated":
+    case "usage.updated": {
       if (sid === null) break;
-      facts.usage.set(sid, event.usage);
-      facts.usage_current.add(sid);
+      // An agent can report tokens in a turn and the cost only at its end. What it cost before stays spent.
+      const cost = event.usage.cost_usd_estimate ?? facts.usage.get(sid)?.cost_usd_estimate;
+      facts.usage.set(sid, cost === undefined ? event.usage : { ...event.usage, cost_usd_estimate: cost });
+      // Without a cost the turn is not accounted for yet.
+      if (event.usage.cost_usd_estimate !== undefined || event.usage.incomplete === true) facts.usage_current.add(sid);
       break;
+    }
     case "policy.denied": {
       const denial: Facts["denials"][number] = { name: event.name, reason: event.reason };
       if (facts.stage?.open === true) denial.stage = facts.stage.stage;
@@ -916,6 +940,7 @@ export function foldFacts(facts: Facts, envelope: EventEnvelope): void {
       }
       break;
     case "plan.requested":
+      facts.failed_start = undefined;
       facts.plan = foldPlan(facts.plan, event);
       // A repeated request of a session that never started keeps the one to go on from.
       facts.plan_resume = facts.plan_session ?? facts.plan_resume;
@@ -945,6 +970,7 @@ export function foldFacts(facts: Facts, envelope: EventEnvelope): void {
       if (event.stage === "deliver") facts.delivered_tree = facts.stage.automatic ? facts.decision?.tree : facts.evaluations.findLast((e) => e.decision === "approve")?.tree;
       facts.turns = [];
       facts.lost_sessions = new Map();
+      facts.failed_start = undefined;
       facts.lost_turns = new Set();
       facts.stage_delivery = undefined;
       facts.stage_repo_deliveries = new Map();

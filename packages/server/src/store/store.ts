@@ -33,6 +33,9 @@ import {
   type SettingsLogEntry,
   type SettingsLogField,
   type SettingsLogScope,
+  AGENT_TITLES,
+  AgentName,
+  DEFAULT_AGENT,
   type CreateRunRequest,
   type DeliveryLook,
   type EventEnvelope,
@@ -255,6 +258,11 @@ CREATE TABLE IF NOT EXISTS new_run_cost_limit (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   usd REAL
 );
+-- Settings.default_agent, apart from the settings document for the same reason. No row: never set.
+CREATE TABLE IF NOT EXISTS default_agent (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  name TEXT NOT NULL
+);
 -- One row while a person has stopped all automatic delivery.
 CREATE TABLE IF NOT EXISTS auto_delivery_stop (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -389,6 +397,8 @@ const toRecord = (row: MachineRow): MachineRecord => ({
 // Runs stored before priority existed have none.
 const readRun = (data: string): Run => {
   const run = { priority: 0, ...(JSON.parse(data) as Partial<Run>) } as Run;
+  // The page refuses a whole list for one value it does not know.
+  if (!AgentName.optional().safeParse(run.agent).success) delete run.agent;
   return run.preset === undefined ? run : { ...run, preset: runPreset(run) };
 };
 
@@ -703,7 +713,11 @@ export class Store {
     this.#followMembersOfOlderServer();
     this.#stmt = {
       insertRun: this.#db.prepare("INSERT INTO runs (id, created_at, data) VALUES (?, ?, ?)"),
-      updateRun: this.#db.prepare("UPDATE runs SET data = ? WHERE id = ?"),
+      updateRun: this.#db.prepare(
+        // readRun leaves out an agent that this server does not know, and a later save must not lose it.
+        `UPDATE runs SET data = CASE WHEN json_extract(?1, '$.agent') IS NULL AND json_extract(data, '$.agent') IS NOT NULL
+          THEN json_set(?1, '$.agent', json_extract(data, '$.agent')) ELSE ?1 END WHERE id = ?2`,
+      ),
       getRun: this.#db.prepare("SELECT data FROM runs WHERE id = ?"),
       listRuns: this.#db.prepare("SELECT data FROM runs ORDER BY created_at DESC, rowid DESC"),
       insertEvent: this.#db.prepare(
@@ -785,6 +799,12 @@ export class Store {
   updateRun(run: Run): void {
     this.#stmt.updateRun.run(JSON.stringify(withoutEndedClaim(run)), run.id);
     if (run.schedule !== undefined) this.schedules.observe(run);
+  }
+
+  // The agent of a run that a newer server made. Such a run is readable and gets no new session here.
+  unknownAgent(id: string): string | undefined {
+    const row = this.#db.prepare("SELECT json_extract(data, '$.agent') AS agent FROM runs WHERE id = ?").get(id) as { agent: unknown } | undefined;
+    return row === undefined || row.agent === null || AgentName.safeParse(row.agent).success ? undefined : String(row.agent);
   }
 
   getRun(id: string): Run | undefined {
@@ -1073,6 +1093,11 @@ export class Store {
     delete result.new_run_cost_limit_usd;
     const costLimit = this.#db.prepare("SELECT usd FROM new_run_cost_limit").get() as { usd: number | null } | undefined;
     if (costLimit !== undefined) result.new_run_cost_limit_usd = costLimit.usd;
+    delete result.default_agent;
+    const agent = this.#db.prepare("SELECT name FROM default_agent").get() as { name: string } | undefined;
+    const known = AgentName.safeParse(agent?.name);
+    if (known.success) result.default_agent = known.data;
+    else if (agent !== undefined) serverLog("warn", `the stored default agent ${JSON.stringify(agent.name)} is not known to this server; new runs use ${AGENT_TITLES[DEFAULT_AGENT]}`);
     // Absent until the first project is made; [] once every project is deleted.
     if (this.#db.prepare("SELECT 1 FROM projects LIMIT 1").get() !== undefined) result.projects = this.#projects();
     const presets = this.#presets();
@@ -1209,7 +1234,7 @@ export class Store {
 
   // Never writes auto_delivery: it changes only through the methods below, each with its log line.
   putSettings(settings: Settings, who: AccessWho = BY_SERVER): void {
-    const { memory, projects, presets, change_request_notice: notice, advice, new_run_cost_limit_usd: costLimit, ...rest } = settings;
+    const { memory, projects, presets, change_request_notice: notice, advice, new_run_cost_limit_usd: costLimit, default_agent: agent, ...rest } = settings;
     delete rest.auto_delivery;
     this.#tx(() => {
       who.check();
@@ -1223,6 +1248,7 @@ export class Store {
       if (notice !== undefined) this.#db.prepare("INSERT INTO change_request_notice (id, enabled) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET enabled = excluded.enabled").run(Number(notice));
       if (advice !== undefined) this.#putAdviceSwitches(advice);
       if (costLimit !== undefined) this.#db.prepare("INSERT INTO new_run_cost_limit (id, usd) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET usd = excluded.usd").run(costLimit);
+      if (agent !== undefined) this.#db.prepare("INSERT INTO default_agent (id, name) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name").run(agent);
       if (memory !== undefined) {
         this.#db.prepare("DELETE FROM memory_switches").run();
         const insert = this.#db.prepare("INSERT INTO memory_switches (scope, name, enabled) VALUES (?, ?, ?)");
@@ -2589,16 +2615,28 @@ export function isTemporaryError(error: unknown): boolean {
 
 const MERGE_DEFAULT_CHANGED = `the default merge method changed from ${OLD_DEFAULT_MERGE_METHOD} to ${AUTO_DELIVERY_DEFAULTS.merge_method}, and no person had chosen this repo's method in the log; a person who chose ${OLD_DEFAULT_MERGE_METHOD} before must choose it again`;
 
-// The document never holds auto_delivery, projects, presets or the default cost limit; one written there by hand must not make the whole document
+// The document never holds auto_delivery, projects, presets, the default cost limit or the default agent; one written there by hand must not make the whole document
 // unreadable, and only the tables count.
 function withoutOwnTables(data: unknown): unknown {
-  if (typeof data !== "object" || data === null || !("auto_delivery" in data || "projects" in data || "presets" in data || "advice" in data || "new_run_cost_limit_usd" in data)) return data;
-  const { auto_delivery, projects, presets, advice, new_run_cost_limit_usd, ...rest } = data as Record<string, unknown>;
+  if (typeof data !== "object" || data === null || !("auto_delivery" in data || "projects" in data || "presets" in data || "advice" in data || "new_run_cost_limit_usd" in data || "default_agent" in data || "templates" in data)) return data;
+  const { auto_delivery, projects, presets, advice, new_run_cost_limit_usd, default_agent, ...rest } = data as Record<string, unknown>;
   void auto_delivery;
   void projects;
   void presets;
   void advice;
   void new_run_cost_limit_usd;
+  void default_agent;
+  // A template of a newer server can name an agent that this one does not know.
+  if (Array.isArray(rest.templates)) rest.templates = rest.templates.map(withoutUnknownAgent);
+  return rest;
+}
+
+function withoutUnknownAgent(template: unknown): unknown {
+  if (typeof template !== "object" || template === null || !("agent" in template) || AgentName.safeParse(template.agent).success) return template;
+  // Its model is one of that agent, and Claude would get it.
+  const { agent, model, ...rest } = template as typeof template & { model?: unknown };
+  void agent;
+  void model;
   return rest;
 }
 

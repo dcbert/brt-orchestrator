@@ -56,6 +56,8 @@ An image has everything of its base image, and each npm package has its licence 
 | [GitHub CLI](https://github.com/cli/cli) | MIT | worker |
 | [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-typescript) with Claude Code | **Not open source.** © Anthropic PBC, under [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance) | worker |
 
+Grok Build of xAI is not in this repository and not in a published image. It is in a worker image only when you build it with [`BRT_AGENTS`](docs/guides/coding-agents.md): the build then downloads it from xAI, under the terms of xAI.
+
 `deploy/Dockerfile.runner` names the exact versions and sources of git, bubblewrap and the GitHub CLI.
 
 The licence of BRT gives no rights to the Claude Agent SDK and Claude Code. When you build the worker image yourself, npm downloads them for you from Anthropic. Before you give a built worker image to others, check that Anthropic's terms allow it, and offer the sources of git and bubblewrap as their licences ask.

@@ -60,6 +60,15 @@ const scenarios: Record<string, Scenario> = {
   },
   "an issue number waits when only a Jira worker is there": { machines: [machine({ id: "a", capabilities: ["ticket", "ticket_key"] })], request: { repo: "solar", labels: [], kind: "ticket" }, expected: null },
   "a typed task goes to a Jira worker": { machines: [machine({ id: "a", capabilities: ["ticket", "ticket_key", "typed_task"] })], request: { repo: "solar", labels: [], kind: "ticket", typed: true }, expected: "a" },
+  "a typed task for Grok goes to the machine that has it ready": {
+    machines: [
+      machine({ id: "a", capabilities: ["ticket", "typed_task"] }),
+      machine({ id: "b", capabilities: ["ticket", "typed_task"], agents: [{ name: "grok", ready: false }] }),
+      machine({ id: "c", capabilities: ["ticket", "typed_task"], agents: [{ name: "grok", ready: true }] }),
+    ],
+    request: { repo: "solar", labels: [], kind: "ticket", typed: true, agent: "grok" },
+    expected: "c",
+  },
   "a prompt run needs no capability": { machines: [machine({ id: "a", capabilities: [] })], request: { repo: "solar", labels: [], kind: "prompt" }, expected: "a" },
   "a pinned machine that is free": { machines: [machine({ id: "a" }), machine({ id: "b" })], request: { repo: "solar", labels: [], machineId: "b" }, expected: "b" },
   "a pinned machine that is full": {
@@ -189,6 +198,7 @@ const serverPlan = (s: Scenario) => {
     ...(q.kind !== undefined ? { kind: q.kind } : {}),
     ...(q.ticketKey === true ? { ticket_key: true } : {}),
     ...(q.typed === true ? { typed: true } : {}),
+    ...(q.agent !== undefined ? { agent: q.agent } : {}),
     ...(q.workspace !== undefined ? { workspace: q.workspace } : {}),
     repo: q.repo,
     labels: q.labels,

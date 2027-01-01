@@ -127,6 +127,8 @@ jobs:
           fi
       - name: Build the runner image
         run: DOCKER_BUILDKIT=1 docker build -f deploy/Dockerfile.runner -t "$IMAGE" .
+      - name: The default image has no other agent than Claude
+        run: docker run --rm --entrypoint sh "$IMAGE" -c '! command -v grok'
       - name: Preflight names a missing git identity
         run: |
           set -euo pipefail

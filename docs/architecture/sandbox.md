@@ -10,9 +10,10 @@ Agents write code, and BRT runs that code: when a session tries it, and when the
 | Policy | Every tool call of a session | Always on |
 | Session sandbox | Shell commands of a session | `bwrap` and `socat` |
 | Gate sandbox | Setup steps and gates | `bwrap` |
+| Agent sandbox | The whole process of [another coding agent](../guides/coding-agents.md), with its file tools and its own MCP servers | The gate sandbox |
 | Guard | The files of a clone that can make the runner or a later session run something | Always on |
 
-`BRT_SANDBOX=require` is the default: the runner does not start when a sandbox cannot work. With `auto` it starts and uses what works. With `off` it uses none. The Fleet page and the evaluation show a missing layer, and a run whose gates ran without the sandbox is never delivered automatically.
+`BRT_SANDBOX=require` is the default: the runner does not start when a sandbox cannot work. With `auto` it starts and uses what works. With `off` it uses none. Another coding agent than Claude never starts without its sandbox, whatever the value is. The Fleet page and the evaluation show a missing layer, and a run whose gates ran without the sandbox is never delivered automatically.
 
 **Without the sandboxes the rest is not a boundary.** An agent may edit a build file and then run a gate command. So it can run any code as the Unix user of the runner, and that user can read its own logins. The policy and the short list of variables then only make accidents less likely.
 
@@ -93,6 +94,38 @@ The proxy runs in the runner ([`gate-net.ts`](../../packages/runner/src/sandbox/
 ### Hints
 
 When a gate fails in the sandbox, the runner looks in its output for paths and hosts that the sandbox denies, checks them, and shows a hint such as "add this folder to `home_ro`". The output is written by code of an agent, so it can choose which path is named. That is why a hint offers a setting only when the baseline had the same hint. A hint never changes a verdict.
+
+## Agent sandbox
+
+BRT cannot check each tool call of an agent other than Claude. So the whole agent runs under bubblewrap, in a layout made from the one of the gates ([`agent-sandbox.ts`](../../packages/runner/src/agents/agent-sandbox.ts)):
+
+| Part | What the agent gets |
+|---|---|
+| Files | The clone to write, except `.git`, `.claude`, `.grok`, `.mcp.json`, `AGENTS.md`, `CLAUDE.md` and the other guarded files. In a session that only reads, the whole clone is read-only, and it does not see a `.grok` folder of the clone or files in `$BRT_OUT` that an earlier session of the run made. The run says when such a `.grok` is hidden; when it is a link, the session does not start. Hidden: all that the gate sandbox hides |
+| Home folder | One of its own for each session, in the run folder (`.agent-home`). Between two turns only the conversation stays; settings, hooks and programs that a command put there are removed. No gate and no other session can read it. Tool folders are links that can only be read. A session that writes gets a copy of the caches of the setup, made once, as a session of Claude does |
+| Environment | A short list. No token, no key and no login |
+| Network | The model of the agent, through the login proxy. When the gates of the run have the network, also public addresses through a gate proxy of its own. The exceptions in `BRT_SANDBOX_GATE_ALLOW` do not count for an agent |
+| Processes | Only its own. The sandbox ends with each turn, and everything that the agent started ends with it. The turn ends only after the last process is gone, and fails when one is left |
+
+The agent does not start when the sandbox, its program or its login is missing. There is no start without the sandbox.
+
+### The login proxy
+
+The agent never has the login of the worker. Its home folder holds a made-up login with a random token, new at each start. The login proxy runs in the runner ([`model-proxy.ts`](../../packages/runner/src/agents/model-proxy.ts)), with one Unix socket per start of the agent, and puts the real key into each request.
+
+- It accepts only the token of this start, and only the few methods and paths that the agent needs to reach its model. For Grok Build these are on `cli-chat-proxy.grok.com`. Everything else is refused and named in the log once.
+- It connects to one fixed host over HTTPS. It follows no redirect, and refuses `CONNECT` and upgrades.
+- It passes on a fixed list of request headers, and sets those of the login itself. A header that it leaves out is named in the log once. It removes cookies and each answer header that holds the key. It never writes the key to a log or a file.
+- A request can have 32 MB. 16 requests can be open at once, with 64 MB together.
+- One turn gets 500 requests to the model. The proxy counts them, and the usage that the answers tell, whatever the agent says. At the cost limit, and after the end of the turn, it refuses more of them, see [Cost and limits](coding-agents.md#cost-and-limits).
+
+**Renewal.** The runner reads `~/.grok/auth.json` at each request and never writes it. When less than 10 minutes are left, or xAI refuses the key, it lets Grok Build renew its own login: it runs `grok models` outside the sandbox, in an empty folder, one at a time and for at most 60 seconds. This asks no model. After a 401 the proxy first asks xAI with a request of its own. Only when that one is refused too, it renews the login. A renewal that failed can be tried again after a minute; one that worked and left the same key is not. When it does not help, the run says that a person has to log in again.
+
+**What this does not stop:** an agent can use the model as long as it runs, and that costs money. It can send what it can read to its model and, with the network, to a public address.
+
+### Which agents a worker has
+
+The runner looks at its start, every minute and with each preflight: is there a program, does it tell its version, is there a sandbox, is there a login. When the answer changes, the runner connects again, and the new hello tells the server. A worker without another agent shows nothing.
 
 ## The guard
 

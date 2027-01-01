@@ -10,7 +10,7 @@ docker build -f deploy/Dockerfile.runner -t brt-runner:local .
 
 ## What is in the image
 
-The build downloads git, bubblewrap and `gh` and checks each one against a fixed checksum. It tries three times, and git has a second address. When it still fails, the last line starts with `DOWNLOAD FAILED` and names the hosts.
+The build downloads git, bubblewrap and `gh` (and Grok Build, when you name it) and checks each one against a fixed checksum. It tries three times, and git has a second address. When it still fails, the last line starts with `DOWNLOAD FAILED` and names the hosts.
 
 | Piece | Version |
 |---|---|
@@ -32,6 +32,7 @@ The process user is `brt`, uid 10001, home `/var/lib/brt`. Do not run the contai
 ## What the image does not do
 
 - It has Node and Python, and no other language unless you name it at the build ([Language stacks](#language-stacks)): no Go, Rust, JDK, C compiler, or the rest. A Python package without a ready-made wheel can need the C compiler.
+- It has no coding agent other than Claude. `BRT_AGENTS` adds Grok Build when you build the image yourself ([Other agents](#other-agents)). A published image never has it: BRT does not pass on the program of another company.
 - It does not contain `glab` or `twg`. A worker that reads Jira tickets needs `twg` in an image built `FROM` this one, and `BRT_TRACKER=jira`; see [A Jira worker in Docker](gitlab-jira.md#a-jira-worker-in-docker). Tickets and merge requests on GitLab are not ready: they were never tried on a real GitLab.
 - It does not contain a git identity, a forge login, a tracker login, a Claude login, or a machine token. Those are passed in when the container starts.
 - It does not enrol a machine, and it does not push or merge. Delivery is still the runner's (and, before it, the push of the run branch that a person asked for), after a human approval, or after a decision with the result automatic when automatic delivery is on for the repo (off by default; see [Automatic delivery](../architecture/automatic-delivery.md)).
@@ -213,6 +214,16 @@ Mounting tools from the host is the other way, and it is the worse one. The gate
 - A toolchain under `~/.nvm` or `~/.cargo` on the host is visible only when that directory exists in the container home and the sandbox is allowed to show it. Prefer a path outside the home folder.
 - Do not mount a home directory that holds `.ssh`, `.claude` or `.config/gh` into a path the sandbox opens for writing.
 
+## Other agents
+
+The build argument `BRT_AGENTS` is a list of coding agents, `claude` by default. With `claude grok` the image also has Grok Build 1.0.122 at `/usr/local/bin/grok`, owned by root. `deploy/worker-agents.sh` downloads it from xAI and checks it against the checksum in that script. Write the variable in the same `.env` file as `BRT_WORKER_TOOLS`. Without Compose:
+
+```sh
+docker build -f deploy/Dockerfile.runner --build-arg BRT_AGENTS="claude grok" -t brt-runner:local .
+```
+
+Claude is always in, and an unknown name stops the build. What Grok Build can do and how to log in is in [Other coding agents](coding-agents.md).
+
 ## A certificate of your company
 
 When your server has a certificate of your company, or a proxy of your company opens TLS connections, the worker does not trust it. Its log then says `hub connection error: unable to get local issuer certificate`. The container does not read the certificates of the host. Do not switch a check off; put the certificate authority into the worker image. This one image covers git, curl, `gh`, Node, npm, Claude Code and the commands in the gate sandbox.
@@ -271,7 +282,7 @@ A Docker secret mounted at `/run/secrets/brt-runner.env` is mode 0444, so uid 10
 
 **Git identity.** The preflight reads the committer identity (`git var GIT_COMMITTER_IDENT` with `user.useConfigOnly`). `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` alone are not enough. Set all four of `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` in the process environment, or mount a git config and point `GIT_CONFIG_GLOBAL` at it (or leave `user.name` and `user.email` in `/var/lib/brt/.gitconfig` on the home volume). The runner keeps those four variables and `GIT_CONFIG_GLOBAL`. Do not put them in the env file: git never sees that file, and the runner warns.
 
-**Forge, tracker and Claude.** `GH_TOKEN` or `GITHUB_TOKEN` in the process environment logs `gh` in. A `GH_TOKEN` line in the env file does not: the runner warns and git and `gh` never see it. The same for a mounted `gh` config directory in `GH_CONFIG_DIR`. GitLab and Jira use their own config directories on the home volume (`~/.config/glab-cli`, `~/.config/twg`), created at run time. The Claude login goes in `/var/lib/brt/.claude` on the home volume, or in the directory `CLAUDE_CONFIG_DIR` names. The gate sandbox hides those directories from setup and gates.
+**Forge, tracker and Claude.** `GH_TOKEN` or `GITHUB_TOKEN` in the process environment logs `gh` in. A `GH_TOKEN` line in the env file does not: the runner warns and git and `gh` never see it. The same for a mounted `gh` config directory in `GH_CONFIG_DIR`. GitLab and Jira use their own config directories on the home volume (`~/.config/glab-cli`, `~/.config/twg`), created at run time. The Claude login goes in `/var/lib/brt/.claude` on the home volume, or in the directory `CLAUDE_CONFIG_DIR` names. The gate sandbox hides those directories from setup and gates. The login of [Grok Build](coding-agents.md#log-in) goes in `/var/lib/brt/.grok` on the home volume.
 
 ## Caches
 

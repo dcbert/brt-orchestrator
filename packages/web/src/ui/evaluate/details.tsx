@@ -4,7 +4,8 @@ import { FactList, type Fact } from "../../components/app/fact-list.tsx";
 import { Mark } from "../../components/app/mark.tsx";
 import { StatusBadge, type Tone } from "../../components/app/status-badge.tsx";
 import { Button } from "../../components/ui/button.tsx";
-import { INCOMPLETE_NOTE, atLeast, cost, turnOpen, webUrl, withOpenTurn } from "../../format.ts";
+import { atLeast, cost, incompleteNote, turnOpen, webUrl, withOpenTurn } from "../../format.ts";
+import { otherAgent } from "../../agents/title.ts";
 import { changeSummary, findingGroups, isWorkspacePack, reposOfRounds, reviewFixes, roundOfRepo } from "../../pipeline/evidence.ts";
 import { roundsAfterBaseline } from "../../pipeline/gates.ts";
 import { AgentContextList, contextSummary } from "./AgentContext.tsx";
@@ -462,7 +463,7 @@ const tokens = (n: number) => n.toLocaleString("en");
 // change the cost limit later.
 const usedFrom = (used: string | undefined, preset: string): string => (used === preset ? `${preset}, from the preset` : `${used ?? "none"} instead of ${preset}, the value of the preset`);
 
-export function FactsSection({ pack, run }: { pack: EvidencePack; run: Pick<Run, "model" | "limits" | "kind" | "state" | "stage"> }) {
+export function FactsSection({ pack, run }: { pack: EvidencePack; run: Pick<Run, "model" | "limits" | "kind" | "state" | "stage" | "agent"> }) {
   const usage = pack.usage;
   const price = cost(usage?.cost_usd_estimate);
   const facts: Fact[] = [
@@ -473,10 +474,11 @@ export function FactsSection({ pack, run }: { pack: EvidencePack; run: Pick<Run,
   if (preset !== undefined) {
     facts.push({ label: "Preset", value: `${preset.name}. ${presetText(preset)}`, testId: "fact-preset" });
     if (preset.max_cost_usd !== undefined) facts.push({ label: "Cost limit", value: usedFrom(cost(run.limits?.max_cost_usd) ?? undefined, cost(preset.max_cost_usd) ?? ""), testId: "fact-cost-limit" });
-    if (preset.model !== undefined) facts.push({ label: "Model", value: usedFrom(run.model, preset.model), testId: "fact-model" });
-    if (preset.review_model !== undefined) facts.push({ label: "Model of the review", value: preset.review_model });
+    // The models of a preset are for Claude.
+    if (preset.model !== undefined && otherAgent(run) === null) facts.push({ label: "Model", value: usedFrom(run.model, preset.model), testId: "fact-model" });
+    if (preset.review_model !== undefined && otherAgent(run) === null) facts.push({ label: "Model of the review", value: preset.review_model });
   }
-  if (usage?.incomplete) facts.push({ label: "Usage", value: INCOMPLETE_NOTE });
+  if (usage?.incomplete) facts.push({ label: "Usage", value: incompleteNote(run) });
   const more: Fact[] = usage
     ? [
         { label: "Input tokens", value: <span className="tabular-nums">{tokens(usage.input_tokens)}</span> },

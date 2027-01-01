@@ -2,7 +2,7 @@ import { rmSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect } from "vitest";
-import { PROTOCOL_VERSION, type DiffFile, type Event, type EventEnvelope, type GateResult, type RepoRemote, type RunnerFrame, type ServerFrame, type SpoolState } from "@brt/protocol";
+import { PROTOCOL_VERSION, type DiffFile, type Event, type EventEnvelope, type GateResult, type MachineAgent, type RepoRemote, type RunnerFrame, type ServerFrame, type SpoolState } from "@brt/protocol";
 import { Auth } from "../access/auth.ts";
 import { hashToken } from "../access/machines.ts";
 import { personFromRequest, type PersonActor } from "../access/memory-actor.ts";
@@ -54,6 +54,8 @@ export class Harness {
   openDecisions: string[] = [];
   // The runner process (hello.instance). undefined: an older runner.
   instance: string | undefined = "p1";
+  // The coding agents of the next hello. undefined: an older runner.
+  agents: MachineAgent[] | undefined;
   // What the next hello says of the spools. undefined: an older runner.
   spools: SpoolState[] | undefined;
   // What the next hello says are the repos of the workspace. undefined: all of them. null: an older runner, it says none.
@@ -91,6 +93,7 @@ export class Harness {
       repo_remotes: [remote],
       ...(this.workspace === undefined ? {} : { repos: this.workspace.remotes.map((r) => r.alias), repo_remotes: this.workspace.remotes, workspace: this.workspace.name, ...(this.listed === null ? {} : { workspace_repos: this.listed ?? this.workspace.remotes.map((r) => r.alias) }) }),
       ...(this.instance === undefined ? {} : { instance: this.instance }),
+      ...(this.agents === undefined ? {} : { agents: this.agents }),
       ...(this.spools === undefined ? {} : { spools: this.spools }),
     };
     const tokenHash = this.store.getMachine("m1")?.token_hash ?? hashToken("none");

@@ -4,6 +4,10 @@ The changes that a person who uses or operates BRT notices, the newest first.
 
 **Before every upgrade:** [make a backup](guides/docker.md#back-up-the-database).
 
+## After 0.1.0
+
+- **A second coding agent, experimental.** A worker can have Grok Build next to Claude, for [typed tasks](guides/typed-task.md). You choose the agent for each run or set a default. You have to add it yourself and log in with your own account at xAI; without that nothing changes: [Other coding agents](guides/coding-agents.md).
+
 ## 0.1.0 (beta), 31 December 2026
 
 The first version with a number, and the first public one. It is a **beta**: an upgrade can need manual steps.

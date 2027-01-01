@@ -15,6 +15,7 @@ BRT Orchestrator (short: BRT) is a web control plane for Claude agents that run 
 | [Deploy the orchestrator](guides/deploy-orchestrator.md) | You run the server for real: Node or Docker, login, TLS, health, notifications. |
 | [Add a worker](guides/add-a-worker.md) | You enrol a machine and install its runner, or run it as its own user, or start the runner image. |
 | [Runner image](guides/runner-image.md) | You start a worker from the container image: sandbox, preflight, and what the image does not contain. |
+| [Other coding agents](guides/coding-agents.md) | You want Grok Build next to Claude on a worker, for typed tasks. Experimental. |
 | [Set up a Jira or GitLab worker](guides/gitlab-jira.md) | Your tickets are in Jira, or your code is on GitLab. Jira tickets work with code on GitHub, tested on Jira Cloud. On a repo from GitLab a typed task works; tickets and merge requests there are not ready: they were never tried on a real GitLab. |
 | [Give each person a login](guides/users.md) | Several people use one server, or somebody leaves. |
 | [Ask BRT from Claude Code](guides/claude-code.md) | You want to ask in a terminal what waits for you, without the web page. |
@@ -61,6 +62,7 @@ BRT Orchestrator (short: BRT) is a web control plane for Claude agents that run 
 |---|---|
 | [Protocol between server and runner](architecture/protocol.md) | Frames, events, commands, capabilities, lost connections and lost events. |
 | [Claude Code sessions](architecture/sessions.md) | How Claude Code sessions start, stop, go on and count cost. |
+| [Other coding agents](architecture/coding-agents.md) | How an agent other than Claude runs, with Grok Build as the first one. |
 | [Machines and the queue](architecture/fleet.md) | Enrolment, the choice of a machine, limits, preflight, restarts. |
 | [Pipeline of a ticket run](architecture/run-pipeline.md) | Stages, gate verdict, review, evaluation, delivery, plan, cost limit. |
 | [What the server knows and what it believes](architecture/trust.md) | Which claims of a runner the server believes, and what a false one does. |

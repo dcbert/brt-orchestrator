@@ -115,6 +115,20 @@ describe("a run with a plan step", () => {
     expect(() => h.orchestrator.evaluate(id, { decision: "approve", tree: "tree1", override: true })).toThrow(/needs_input/);
   });
 
+  it("asks the person when the planning session fails before it starts, and can ask for a new plan", () => {
+    const h = harness();
+    const id = create(h).id;
+    prepare(h, id);
+    h.take("session.start");
+    h.emit(id, { type: "session.ended", outcome: "error", reason: "no login" });
+    expect(run(h, id).state).toBe("needs_input");
+    expect(proposal(h, id).problem).toContain("no login");
+    decide(h, id, { decision: "change" });
+    startPlanning(h, id, "s-plan");
+    turn(h, id, "s-plan", fence(PLAN));
+    expect(proposal(h, id)).toMatchObject({ number: 2, plan: PLAN });
+  });
+
   it("builds after an approval, with the plan and the answers as data", () => {
     const h = harness();
     const id = toPlan(h);

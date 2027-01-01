@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The guided step of a worker in a container: git identity, the logins of Claude Code and GitHub, and the repos.
+# The guided step of a worker in a container: git identity, the logins of Claude Code, Grok Build when the
+# worker has it, and GitHub, and the repos.
 # Everything stays in the home volume of the worker. Nothing is sent to the orchestrator. Safe to run again.
 #   docker compose run --rm --no-deps worker setup [owner/name | https address | folder ...] [sample]
 set -euo pipefail
@@ -35,7 +36,14 @@ ask() {
 terminal() { [[ -t 0 || -n "${WORKER_SETUP_TERMINAL:-}" ]]; }
 terminal || echo "No terminal here: no login is started for Claude Code, and a question without an answer counts as no."
 
-say "1 of 4: git identity, for the commits of a delivery"
+# Another agent is there only when the image was built with it (BRT_AGENTS).
+grok="$(command -v grok || true)"
+step=0
+steps=4
+[[ -z "$grok" ]] || steps=5
+next() { say "$((step += 1)) of $steps: $*"; }
+
+next "git identity, for the commits of a delivery"
 if git -c user.useConfigOnly=true var GIT_COMMITTER_IDENT >/dev/null 2>&1; then
   echo "already set"
 else
@@ -49,7 +57,7 @@ else
   fi
 fi
 
-say "2 of 4: Claude Code login"
+next "Claude Code login"
 claude="$(command -v claude || true)"
 if [[ -z "$claude" ]]; then
   # The Agent SDK brings its own binary, the one the sessions run.
@@ -75,7 +83,22 @@ else
   claude_logged_in || missing+=("Claude Code login")
 fi
 
-say "3 of 4: GitHub login"
+if [[ -n "$grok" ]]; then
+  next "Grok Build login"
+  # Grok has no command that only says whether a login is there. Nothing of the file is shown.
+  grok_logged_in() { grep -q '"' "$home/.grok/auth.json" 2>/dev/null; }
+  if grok_logged_in; then
+    echo "found, in the home folder of the worker. The first run uses it; whether it is valid shows then."
+  elif [[ "$(ask "Log in to Grok Build now, with your own account at xAI? Only runs with the agent Grok Build need it. [Y/n] " n)" != [nN]* ]]; then
+    # The device code works without a browser on this machine.
+    GROK_DISABLE_AUTOUPDATER=1 "$grok" login --device-auth || true
+    grok_logged_in || missing+=("Grok Build login")
+  else
+    echo "skipped. Run this step again to log in later."
+  fi
+fi
+
+next "GitHub login"
 github=0
 # The runner then shows the missing login as a choice, not as a problem.
 skipped="$home/.config/brt/github-skipped"
@@ -95,7 +118,7 @@ if ((github)); then rm -f -- "$skipped"; fi
 # git fetches and pushes with the login of gh.
 ((github)) && gh auth setup-git --hostname github.com
 
-say "4 of 4: repos"
+next "repos"
 # Two setup steps would write the same folders and the same list.
 exec 9>"$home/.brt-setup.lock"
 if ! flock -w 5 9; then

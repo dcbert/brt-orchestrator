@@ -12,6 +12,7 @@ export * from "./runs/typed-task.ts";
 export * from "./runs/plan-step.ts";
 export * from "./wire/api.ts";
 export * from "./runs/placement.ts";
+export * from "./runs/agents.ts";
 export * from "./wire/loopback.ts";
 export * from "./wire/hub-url.ts";
 export * from "./wire/log-line.ts";

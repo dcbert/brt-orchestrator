@@ -88,6 +88,13 @@ export class HubClient {
     this.teardown();
   }
 
+  // Connects again, so that the server gets a new hello. Nothing is lost: it is what a short break of the link does.
+  greetAgain(why: string): void {
+    if (!this.ready || this.socket === null) return;
+    this.options.log("info", `${why}: connecting again to tell the server`);
+    this.socket.close(1000);
+  }
+
   send(frame: RunnerFrame): boolean {
     if (!this.ready || !this.socket || this.socket.readyState !== WebSocket.OPEN) return false;
     this.socket.send(JSON.stringify(frame));

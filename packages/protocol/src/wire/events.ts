@@ -19,6 +19,10 @@ const SessionStarted = z.object({
   cwd: z.string(),
   permission_mode: z.string(),
   claude_code_version: z.string().optional(),
+  // The agent of this session and its version. Absent: Claude, whose version is claude_code_version.
+  // Free text, because a newer runner can have an agent that this reader does not know, and the event must be stored.
+  agent: z.string().min(1).max(40).optional(),
+  agent_version: z.string().optional(),
   // The stage this session works for. Absent in prompt runs.
   stage: Stage.optional(),
   // true: the session cannot write files (review).

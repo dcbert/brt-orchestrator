@@ -91,7 +91,7 @@ The server sends `command` with an id. The runner answers `command.result` with 
 | `pr.status` | Read the state of a change request |
 | `run.stop` | Stop everything of the run |
 
-**A command id is used once.** The runner keeps the ids it has seen in a file. The same id again does not do the work twice: the runner gives the result it kept, or goes on with work that a restart cut. Two answers are never kept, because the same id must be able to come again: "no free slot" (`at_capacity`) and "I am shutting down" (`shutting_down`).
+**A command id is used once.** The runner keeps the ids it has seen in a file. The same id again does not do the work twice: the runner gives the result it kept, or goes on with work that a restart cut. Three answers are never kept, because the same id must be able to come again: "no free slot" (`at_capacity`), "the agent of the run is not ready here" (`agent_not_ready`) and "I am shutting down" (`shutting_down`).
 
 **An `ok` is not always the end.** `gates.run`, the deliveries, `ticket.comment` and the merge step answer at once and work afterwards. Their result is an event.
 

@@ -5,6 +5,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { AGENT_NAMES } from "@brt/protocol";
 import { repoRoot } from "@brt/testkit/sources";
 
 const DEPLOY = join(repoRoot, "deploy");
@@ -30,9 +31,12 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+// A Grok Build of the person who runs the tests would add a question to the setup step.
+const ownPath = (process.env.PATH ?? "/usr/bin:/bin").split(delimiter).filter((dir) => !existsSync(join(dir, "grok"))).join(delimiter);
+
 const runScript = (script: string, args: string[], input = "", env: Record<string, string> = {}) =>
   spawnSync("bash", [join(app, "deploy", script), ...args], {
-    env: { PATH: `${bin}${delimiter}${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: home, GIT_CONFIG_NOSYSTEM: "1", LC_ALL: "C.UTF-8", ...env },
+    env: { PATH: `${bin}${delimiter}${ownPath}`, HOME: home, GIT_CONFIG_NOSYSTEM: "1", LC_ALL: "C.UTF-8", ...env },
     input,
     encoding: "utf8",
   });
@@ -75,6 +79,59 @@ describe("download.sh", () => {
     const image = readFileSync(join(DEPLOY, "Dockerfile.runner"), "utf8");
     expect(image.match(/download\.sh "\$/g)).toHaveLength(3);
     expect(image).not.toMatch(/\bcurl -/);
+  });
+});
+
+describe("worker-agents.sh", () => {
+  const SUMS = { x86_64: "a13cf78925562bfd98517f272675d735f6881b4983ca40862bc89dee8f9e87f3", aarch64: "2c57d898e74b9fb4628ed68cae197c8d7bf791414f3b3e541bb082f454167296" };
+  const HELLO = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+  const asked = () => (existsSync(join(home, "asked")) ? readFileSync(join(home, "asked"), "utf8").trim().split("\n") : []);
+  const install = (names: string[], cpu = "x86_64") => {
+    fake("uname", `echo ${cpu}`);
+    fake("curl", 'echo "${!#}" >>"$HOME/asked"; while [[ "$1" != -o ]]; do shift; done; printf hello >"$2"');
+    mkdirSync(join(root, "agents"), { recursive: true });
+    return run("worker-agents.sh", [join(root, "agents"), ...names], "", { DOWNLOAD_PAUSE: "0" });
+  };
+  const installed = () => readdirSync(join(root, "agents"));
+
+  it.each([[[]], [["claude"]]])("downloads nothing for %j", (names) => {
+    expect(install(names)).toMatchObject({ status: 0, stderr: "" });
+    expect(asked()).toEqual([]);
+    expect(installed()).toEqual([]);
+  });
+
+  it.each(["x86_64", "aarch64"] as const)("installs the pinned Grok Build for %s", (cpu) => {
+    const script = join(app, "deploy/worker-agents.sh");
+    writeFileSync(script, readFileSync(script, "utf8").replace(SUMS[cpu], HELLO));
+    expect(install(["claude", "grok"], cpu)).toMatchObject({ status: 0, stderr: "" });
+    expect(asked()).toEqual([expect.stringMatching(new RegExp(`^https://x\\.ai/cli/grok-\\d+\\.\\d+\\.\\d+-linux-${cpu}$`))]);
+    expect(installed()).toEqual(["grok"]);
+    expect(statSync(join(root, "agents/grok")).mode & 0o777).toBe(0o755);
+  });
+
+  it("installs no program with another checksum", () => {
+    const out = install(["claude,grok"]);
+    expect(out.status).toBe(1);
+    expect(out.stderr).toContain("DOWNLOAD FAILED");
+    expect(installed()).toEqual([]);
+  });
+
+  it("stops at an unknown name or processor", () => {
+    const out = install(["grok", "gork"]);
+    expect(out.status).toBe(1);
+    expect(out.stderr).toContain('BRT_AGENTS: "gork" is not known; use claude grok.');
+    expect(install(["grok"], "riscv64").stderr).toContain("there is no Grok Build for riscv64");
+    expect(asked()).toEqual([]);
+  });
+
+  it("knows every agent of the protocol", () => {
+    expect(/^known="(.+)"$/m.exec(readFileSync(join(DEPLOY, "worker-agents.sh"), "utf8"))?.[1]?.split(" ")).toEqual([...AGENT_NAMES]);
+  });
+
+  it("is asked only for Claude by default, and always for the published images", () => {
+    expect(readFileSync(join(DEPLOY, "Dockerfile.runner"), "utf8")).toMatch(/^ARG BRT_AGENTS="claude"$/m);
+    for (const path of ["compose.yaml", "deploy/docker-compose.runner.yml"]) expect(readFileSync(join(repoRoot, path), "utf8")).toMatch(/^ {8}BRT_AGENTS: \$\{BRT_AGENTS:-claude\}$/m);
+    expect(readFileSync(join(repoRoot, ".github/workflows/release-images.yml"), "utf8")).not.toMatch(/BRT_AGENTS|--build-arg/);
   });
 });
 
@@ -239,6 +296,45 @@ esac`,
     expect(existsSync(join(home, "gh-setup-git"))).toBe(true);
     expect(repos()).toEqual(["web-app|web-app|me/Web.App"]);
     expect(existsSync(join(workspace(), "web-app/.git"))).toBe(true);
+  });
+
+  describe("with Grok Build on the worker", () => {
+    const login = () => join(home, ".grok/auth.json");
+    beforeEach(() => fake("grok", 'echo "$* $GROK_DISABLE_AUTOUPDATER" >>"$HOME/grok-calls"; [[ -e "$HOME/grok-refuses" ]] && exit 1; mkdir -p "$HOME/.grok"; echo \'{"a": {"key": "secret-key"}}\' >"$HOME/.grok/auth.json"'));
+
+    it("logs in with a device code, and keeps the login at the next setup", () => {
+      const out = run("worker-setup.sh", ["me/one"], "Ann\nann@example.invalid\ny\ny\n");
+      expect(out.stderr).toBe("");
+      expect(out.status).toBe(0);
+      expect(out.stdout.match(/^== \d of \d: [^,\n]+/gm)).toEqual(["== 1 of 5: git identity", "== 2 of 5: Claude Code login", "== 3 of 5: Grok Build login", "== 4 of 5: GitHub login", "== 5 of 5: repos"]);
+      const again = run("worker-setup.sh", ["me/one"]);
+      expect(again.status).toBe(0);
+      expect(again.stdout).toContain("found, in the home folder of the worker.");
+      expect(readFileSync(join(home, "grok-calls"), "utf8")).toBe("login --device-auth 1\n");
+      expect(said(out) + said(again)).not.toContain("secret-key");
+    });
+
+    it("can be skipped without an error", () => {
+      const out = run("worker-setup.sh", ["me/one"], "Ann\nann@example.invalid\nn\ny\n");
+      expect(out.status).toBe(0);
+      expect(out.stdout).not.toContain("Still missing");
+      expect(existsSync(join(home, "grok-calls"))).toBe(false);
+      expect(run("worker-setup.sh", ["me/one"]).status).toBe(0);
+      expect(existsSync(login())).toBe(false);
+    });
+
+    it("names a login that did not work", () => {
+      writeFileSync(join(home, "grok-refuses"), "");
+      const out = run("worker-setup.sh", ["me/one"], "Ann\nann@example.invalid\ny\ny\n");
+      expect(out.status).toBe(1);
+      expect(out.stdout).toMatch(/Still missing:\n {2}Grok Build login\n/);
+    });
+  });
+
+  it("has no step for an agent that the worker does not have", () => {
+    const out = run("worker-setup.sh", ["me/one"], "Ann\nann@example.invalid\ny\n");
+    expect(out.stdout).toContain("== 4 of 4: repos");
+    expect(out.stdout).not.toContain("Grok");
   });
 
   it("offers the sample repo to a worker without a repo and without a GitHub login", () => {

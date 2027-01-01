@@ -75,8 +75,12 @@ services:
       args:
         # More languages than Node and Python, such as go: set it in .env (docs/guides/docker.md, "Tools of your repos").
         BRT_WORKER_TOOLS: ${BRT_WORKER_TOOLS:-}
+        # Coding agents next to Claude, such as "claude grok": set it in .env (docs/guides/coding-agents.md).
+        BRT_AGENTS: ${BRT_AGENTS:-claude}
     image: brt-runner:local
     restart: unless-stopped
+    # The runner stops its sessions and saves their state first. Docker gives 10 seconds without this.
+    stop_grace_period: 30s
     depends_on:
       orchestrator:
         condition: service_healthy

@@ -386,7 +386,7 @@ function PresetEditor({ editing, presets, onClose, onApply, fallbackFocus }: { e
             Model (optional)
           </Label>
           <Input id={`${formId}-model`} className="font-mono" spellCheck={false} value={model} onChange={(e) => setModel(e.target.value)} {...wrong("model")} />
-          {hint("model", "Used when the form of the run has no model.")}
+          {hint("model", "A model of Claude. Used when the form of the run has no model; another agent does not use it.")}
         </div>
         <div>
           <Label htmlFor={`${formId}-implement`} className={fieldLabel}>

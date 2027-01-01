@@ -1,4 +1,6 @@
 import {
+  type AgentName,
+  DEFAULT_AGENT,
   PLAN_APPROVED_LINE,
   DECISION_VERSION,
   redactTokens,
@@ -496,9 +498,11 @@ export function parseBlock<S extends z.ZodType>(schema: S, text: string | undefi
 
 // Commands
 
+const throughMcp = (run: Run): { through_mcp?: true } => (run.started_through === "mcp" ? { through_mcp: true } : {});
+
 const issueOf = (run: Run, facts: Facts): IssueText | undefined => {
   const t = subjectOf(run, facts);
-  return t === undefined ? undefined : { repo: t.repo, number: t.number, key: t.key, title: t.title, body: t.body, url: t.url };
+  return t === undefined ? undefined : { repo: t.repo, number: t.number, key: t.key, title: t.title, body: t.body, url: t.url, ...throughMcp(run) };
 };
 
 // The runner must have read the ticket the run names, else everything after works on another ticket.
@@ -532,6 +536,7 @@ export function startCommand(run: Run, facts: StartFacts): OutCommand & { id: st
   if (run.task !== undefined) command.task = run.task;
   else command.ticket = run.ticket;
   if (run.model !== undefined) command.model = run.model;
+  Object.assign(command, agentField(run));
   if (run.change_type !== undefined) command.change_type = run.change_type;
   if (run.workspace !== undefined) command.workspace = run.workspace;
   if (run.workspace !== undefined && run.picked_repos !== undefined) command.picked_repos = run.picked_repos;
@@ -564,8 +569,11 @@ const gatesCommand = (run: Run, round: number): Pending & OutCommand => ({
   command: { type: "gates.run", run_id: run.id, round },
 });
 
+// For a run.start or a session.start.
+export const agentField = (run: Run): { agent?: AgentName } => (run.agent === undefined || run.agent === DEFAULT_AGENT ? {} : { agent: run.agent });
+
 function sessionStart(run: Run, id: string, stage: Stage, prompt: string, readOnly: boolean, model = run.model): Pending {
-  const command: Command = { type: "session.start", run_id: run.id, stage, prompt, read_only: readOnly, limits: run.limits ?? {} };
+  const command: Command = { type: "session.start", run_id: run.id, stage, prompt, read_only: readOnly, limits: run.limits ?? {}, ...agentField(run) };
   if (model !== undefined) command.model = model;
   return { id, command };
 }
@@ -683,7 +691,9 @@ function reviewStart(run: Run, facts: Facts, review: number, ctx: PipelineContex
   const memory = memoryFor(run, facts, ctx, resend, "review", review, issue);
   const preset = runPreset(run);
   const prompt = reviewPrompt({ issue, baseSha: base, instructions: run.instructions, requests: facts.person_requests, repos: reviewRepos(facts), memory: memory.block, preset: preset.review_instructions, plan: approvedPlan(run, facts) });
-  return { ...sessionStart(run, id, "review", prompt, true, preset.review_model), events: memory.events };
+  // The models of a preset are models of Claude.
+  const model = agentField(run).agent === undefined ? preset.review_model : undefined;
+  return { ...sessionStart(run, id, "review", prompt, true, model), events: memory.events };
 }
 
 // A new implement session gets the notes the first implement session was served, those still active, and records nothing.
@@ -892,10 +902,12 @@ export { MIN_SESSION_USD };
 
 const usdText = (value: number): string => `$${value.toFixed(2)}`;
 
+const unknownCost = (facts: Facts): string => (facts.blocked_sessions.size > 0 ? "sessions whose cost is not known" : "sessions that ended without a report of their cost");
+
 // Why no session starts although less than the limit was reported.
 function tooLittle(max: number, facts: Facts): string {
   const unknown = unreported(max, facts);
-  const why = unknown > 0 ? `: ${usdText(spentOf(facts))} was spent, and up to ${usdText(unknown)} more by sessions that ended without a report of their cost` : "";
+  const why = unknown > 0 ? `: ${usdText(spentOf(facts))} was spent, and up to ${usdText(unknown)} more by ${unknownCost(facts)}` : "";
   return `less than ${usdText(MIN_SESSION_USD)} is left of the cost limit of ${usdText(max)}${why}`;
 }
 
@@ -1172,7 +1184,7 @@ function onPlanTurn(d: Draft, run: Run, facts: Facts, turn: Facts["turns"][numbe
   const request = facts.plan.request;
   if (request === undefined) return;
   if (turn.outcome === "budget_exceeded" && run.limits?.max_cost_usd !== undefined) {
-    attention(d, run, facts, costStopReason(run.limits.max_cost_usd), "cost_limit");
+    attention(d, run, facts, turn.refused ?? costStopReason(run.limits.max_cost_usd), "cost_limit");
     return;
   }
   if (turn.outcome !== "success") {
@@ -1256,9 +1268,10 @@ function resumeImplement(d: Draft, run: Run, facts: Facts, text: string, message
   d.change = { state: "running" };
 }
 
-// A run that waits for the human can go back to work once it has had an implement session; a new one starts if needed.
-function hadImplementSession(facts: Facts): void {
-  if (facts.implement_session === null) throw new PipelineRefusal(409, "run has no session yet");
+// A run that waits for the human can go back to work once it has had an implement session, or one that failed to start; a
+// new one starts if needed.
+function hadImplementSession(facts: Facts, failedCounts = true): void {
+  if (facts.implement_session === null && !(failedCounts && facts.failed_start !== undefined)) throw new PipelineRefusal(409, "run has no session yet");
 }
 
 // Runner events that are only shown: neither the facts nor a step of a run reads them. A type that is not here, also one
@@ -1315,13 +1328,19 @@ function onEvent(d: Draft, run: Run, facts: Facts, input: Extract<RunInput, { ki
 // The open stage waits for a session that ended, so nothing would move the run on.
 function onLostSession(d: Draft, run: Run, facts: Facts): void {
   const stage = d.open?.stage;
-  if (stage === "prepare" && run.state === "running" && planAtWork(run, facts) && !facts.stop_requested) {
-    const lost = facts.lost_sessions.get(facts.plan_session ?? "");
+  const failed = facts.failed_start;
+  const atWork = run.state === "running" || (run.state === "preparing" && failed !== undefined);
+  if (stage === "prepare" && atWork && planAtWork(run, facts) && !facts.stop_requested) {
+    const lost = failed ?? facts.lost_sessions.get(facts.plan_session ?? "");
     if (lost !== undefined) proposePlan(d, run, facts, planProblem(`the planning session ended: ${lost.reason ?? "no reason given"}`));
     return;
   }
   const name = stage === "review" ? "review" : stage === "implement" || stage === "fix" ? "implement" : undefined;
-  if (name === undefined || run.state !== "running") return;
+  if (name === undefined || !atWork) return;
+  if (failed !== undefined) {
+    attention(d, run, facts, `the ${name} session could not start: ${failed.reason ?? "no reason given"}`);
+    return;
+  }
   const lost = facts.lost_sessions.get((name === "review" ? facts.review_session : facts.implement_session) ?? "");
   if (lost === undefined) return;
   if (facts.lost_turns.has((name === "review" ? facts.review_session : facts.implement_session) ?? "")) {
@@ -1435,7 +1454,7 @@ function onCostLimit(d: Draft, run: Run, facts: Facts, max: number): void {
   if (planning && facts.plan_session !== null && (facts.open_turns.get(facts.plan_session) ?? 0) > 0 && facts.live.has(facts.plan_session)) throw new PipelineRefusal(409, SESSION_STILL_WORKING);
   if (stopped && !planning) {
     refuseUnplanned(run, facts);
-    hadImplementSession(facts);
+    hadImplementSession(facts, false);
   }
   const event: EventOf<"cost_limit.changed"> = { type: "cost_limit.changed", to: max, spent };
   if (from !== undefined) event.from = from;
@@ -1450,7 +1469,7 @@ function onCostLimit(d: Draft, run: Run, facts: Facts, max: number): void {
   d.facts = facts;
   const unknown = unreported(max, facts);
   if (max - spent - unknown < MIN_SESSION_USD - 1e-9) {
-    const why = unknown > 0 ? `, and sessions that ended without a report of their cost may have spent up to ${usdText(unknown)}` : "";
+    const why = unknown > 0 ? `, and ${unknownCost(facts)} may have spent up to ${usdText(unknown)}` : "";
     throw new PipelineRefusal(409, `Set ${enough(max, facts)} or more: a session needs ${usdText(MIN_SESSION_USD)} to go on${why}.`);
   }
   // Back to planning, never to code: no person has approved a plan yet.
@@ -1943,6 +1962,8 @@ function advanceStage(run: Run, facts: Facts, ctx: PipelineContext): PipelineSte
         endStage(d, "passed");
         if (baselineMissing(facts)) startNewBaseline(d, run, facts);
         else startGates(d, run, facts, facts.gate_round + 1);
+      } else if (turn.outcome === "budget_exceeded" && run.limits?.max_cost_usd !== undefined) {
+        attention(d, run, facts, turn.refused ?? costStopReason(run.limits.max_cost_usd), "cost_limit");
       } else {
         const reason = turn.outcome === "interrupted" ? "interrupted by the user" : (turn.problem ?? `the turn of the implement session ended with outcome ${turn.outcome}`);
         attention(d, run, facts, reason);

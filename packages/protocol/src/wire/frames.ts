@@ -1,3 +1,4 @@
+import { MachineAgent, MAX_MACHINE_AGENTS } from "../runs/agents.ts";
 import { ChangeContent, ChangeReadAsk } from "./change-read.ts";
 import { z } from "zod";
 import { ChangeFacts, ChecksUnknown } from "../runs/change-watch.ts";
@@ -31,6 +32,8 @@ const Hello = z.object({
   hostname: z.string(),
   runner_version: z.string(),
   claude_code_version: z.string().optional(),
+  // The coding agents of this worker, Claude too. Absent: an older runner, which has Claude only.
+  agents: z.array(MachineAgent).max(MAX_MACHINE_AGENTS).optional(),
   labels: z.array(z.string()).default([]),
   // Aliases from the worker's workflow.env REPOS list.
   repos: z.array(z.string()).default([]),

@@ -1,6 +1,8 @@
-import { readsKeys, adviceFor, BUILTIN_PRESETS, SAMPLE_REPO, ChangeType, CHECKS_PREFLIGHT_ID, followUpRefusal, FULL_PRESET, LOW_COST_LIMIT_NOTE, MAX_COST_LIMIT_USD, MAX_INSTRUCTIONS_LENGTH, NEW_RUN_ADVICE, newRunCostLimit, presetText, projectIdOf, projectsHolding, SETTINGS_LIMITS, takesDefaultCostLimit, TICKET_KEY_PATTERN, VERIFY_PRESET, type AdviceAction, type Machine, type Preset, type RunTemplate, type Settings, type TicketLookupRequest } from "@brt/protocol";
+import { agentRefusal, DEFAULT_AGENT, readsKeys, adviceFor, BUILTIN_PRESETS, SAMPLE_REPO, ChangeType, CHECKS_PREFLIGHT_ID, followUpRefusal, FULL_PRESET, LOW_COST_LIMIT_NOTE, MAX_COST_LIMIT_USD, MAX_INSTRUCTIONS_LENGTH, NEW_RUN_ADVICE, newRunCostLimit, presetText, projectIdOf, projectsHolding, SETTINGS_LIMITS, takesDefaultCostLimit, TICKET_KEY_PATTERN, VERIFY_PRESET, type AdviceAction, type AgentName, type Machine, type Preset, type RunTemplate, type Settings, type TicketLookupRequest } from "@brt/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { agentChoice } from "../../agents/model.ts";
+import { otherAgent } from "../../agents/title.ts";
 import { createRun, fetchSettings, HttpError, saveSettings, type NewRun } from "../../api.ts";
 import { doesTicketRuns, effectiveSlots, machineName, machinesFor, neverConnected, predictPlacement, reposWithMemory, runsHolding, sortMachines, type Placement } from "../../fleet/queue.ts";
 import { newRunFacts } from "../../advice/new-run.ts";
@@ -35,6 +37,7 @@ import { SpinnerIcon } from "../shared/icons.tsx";
 import { followUpNext, followUpReverted } from "../run/FollowUp.tsx";
 import { DoctorNotice } from "../fleet/GatesDoctor.tsx";
 import { useGatesSetup } from "../fleet/GatesSetup.tsx";
+import { AgentField } from "./AgentField.tsx";
 import { NewApplication } from "./NewApplication.tsx";
 import { LabelsInput } from "../shared/LabelsInput.tsx";
 import { useAuth } from "../shared/useAuth.ts";
@@ -203,7 +206,10 @@ export function NewRunPage() {
   const [noDefault, setNoDefault] = useState(false);
   const [machineId, setMachineId] = useState("");
   const [labels, setLabels] = useState<string[]>([]);
-  const [model, setModel] = useState("");
+  // A model belongs to the agent it was written for: another agent neither shows nor gets it.
+  const [modelText, setModelText] = useState<{ text: string; agent: AgentName }>({ text: "", agent: DEFAULT_AGENT });
+  // null: the person did not choose, so the default of the settings counts.
+  const [chosenAgent, setChosenAgent] = useState<AgentName | null>(null);
   const [priority, setPriority] = useState("0");
   const [templateId, setTemplateId] = useState("");
   // The project the person picked, or the template carried. null: the form's default.
@@ -241,7 +247,9 @@ export function NewRunPage() {
     // A template that says nothing leaves the box to its preset, whatever it held before.
     setPlanChoice(t.plan ?? null);
     setLabels(t.labels);
-    setModel(t.model ?? "");
+    setModelText({ text: t.model ?? "", agent: t.agent ?? DEFAULT_AGENT });
+    setChosenAgent(t.agent ?? null);
+    if (t.kind === "ticket" && t.agent !== undefined && issue.trim() === "" && agentRefusal(t.agent, { kind: "ticket" }) !== null) setChosenSource("typed");
     const templateCost = t.limits.max_cost_usd !== undefined ? String(t.limits.max_cost_usd) : t.cost_limit === "none" ? "" : null;
     setMaxCost(templateCost);
     setNoDefault(templateCost === null && t.cost_limit !== "default");
@@ -327,13 +335,18 @@ export function NewRunPage() {
   const presetPlan = kind === "ticket" && preset.plan === true;
   const planBox = planChoice ?? presetPlan;
   const planFirst = planBox && kind === "ticket" && noPlan === null;
-  const placementRequest = { ...(planFirst ? { plan: true } : {}), repo: chosenRepo, labels, machineId: chosenMachine || undefined, kind, ticketKey: kind === "ticket" && !isTyped && (issueKey !== undefined || (keysOnly && issue.trim() === "")), typed: isTyped, workspace: wsTarget, pickedRepos: picked, verify: verifyOnly, followUp: followUpId !== undefined, priority: priorityValid ? priorityNumber : 0 };
+  const agents = agentChoice({ machines, preferred: settings?.default_agent, chosen: chosenAgent, run: { kind, typed: isTyped, mode: verifyOnly ? "verify" : undefined } });
+  const { agent } = agents;
+  const otherTitle = otherAgent({ agent });
+  const agentWrong = agents.refused !== null;
+  const model = modelText.agent === agent ? modelText.text : "";
+  const placementRequest = { ...(planFirst ? { plan: true } : {}), repo: chosenRepo, labels, machineId: chosenMachine || undefined, kind, ticketKey: kind === "ticket" && !isTyped && (issueKey !== undefined || (keysOnly && issue.trim() === "")), typed: isTyped, agent, workspace: wsTarget, pickedRepos: picked, verify: verifyOnly, followUp: followUpId !== undefined, priority: priorityValid ? priorityNumber : 0 };
   const canTake = machinesFor(placementRequest, machinesForRepo, reposOf);
   // With no machine that can take the run now, the warning still names every machine with the repo.
   const gatesMachines = chosenMachine ? machinesForRepo.filter((m) => m.id === chosenMachine) : canTake.length > 0 ? canTake : machinesForRepo;
   // What the preset gives a run whose form leaves these fields empty.
   const presetCost = kind === "ticket" ? preset.max_cost_usd : undefined;
-  const presetModel = kind === "ticket" ? preset.model : undefined;
+  const presetModel = kind === "ticket" && otherTitle === null ? preset.model : undefined;
   const fullRequest = { ...placementRequest, project: projectIdOf({ repo: chosenRepo, workspace: wsTarget, project: projectAsk.send }, projects) };
   const fleet = { repos: reposOf, runs, repoLimits: settings?.repo_limits ?? {}, projects };
   const placement = chosenRepo && !repoMissing ? predictPlacement(fullRequest, machines, fleet) : null;
@@ -437,7 +450,7 @@ export function NewRunPage() {
   const taskGiven = kind === "ticket" ? subjectValid && instructionsValid && !instructionsMissing : prompt.trim() !== "";
   const nonePicked = picked !== undefined && picked.length === 0;
   const projectWrong = projectAsk.stale !== null;
-  const canSubmit = !noRepos && !nonePicked && chosenRepo !== "" && !repoMissing && !projectWrong && !presetWrong && !costPending && taskGiven && costValid && priorityValid && placement?.kind !== "refused" && !mutation.isPending;
+  const canSubmit = !noRepos && !nonePicked && chosenRepo !== "" && !repoMissing && !projectWrong && !presetWrong && !agentWrong && !costPending && taskGiven && costValid && priorityValid && placement?.kind !== "refused" && !mutation.isPending;
   // Why the start button is off, said next to it.
   const blocked =
     noRepos
@@ -460,6 +473,8 @@ export function NewRunPage() {
                 ? "Write what the follow-up run must do."
               : presetWrong
                 ? "Pick the preset of this run."
+              : agentWrong
+                ? "Pick the agent of this run."
               : !taskGiven || !costValid || !priorityValid
                 ? "Fix the fields marked in red to start."
                 : costPending
@@ -508,7 +523,7 @@ export function NewRunPage() {
     (issue.trim() !== "" && issue !== followUp?.issue) ||
     prompt !== filled.prompt ||
     instructions !== filled.instructions ||
-    model !== filled.model ||
+    modelText.text !== filled.model ||
     maxCost !== (filled.maxCost ?? (filledCost === undefined ? "" : String(filledCost))) ||
     priority !== filled.priority ||
     labelDraft.trim() !== "" ||
@@ -536,6 +551,8 @@ export function NewRunPage() {
     ...(costText?.trim() === "" ? { cost_limit: "none" as const } : costSource === "default" ? { cost_limit: "default" as const } : {}),
     priority: priorityValid ? priorityNumber : 0,
     ...(model.trim() ? { model: model.trim() } : {}),
+    // A model says nothing without its agent, and without one the template would follow the default.
+    ...(!agentWrong && (chosenAgent !== null || (otherTitle !== null && model.trim() !== "")) ? { agent } : {}),
     ...(kind === "prompt" && prompt.trim() ? { prompt: prompt.trim() } : {}),
     ...(kind === "ticket" && changeType ? { change_type: changeType } : {}),
     ...(kind === "ticket" && instructions.trim() ? { instructions: instructions.trim() } : {}),
@@ -549,6 +566,7 @@ export function NewRunPage() {
     if (repoMissing) return "new-run-repo";
     if (nonePicked) return "picked-repos-first";
     if (projectWrong) return "new-run-project";
+    if (agentWrong) return "new-run-agent";
     if (isTyped && !subjectValid) return "new-run-task-title";
     if (kind === "ticket" && !subjectValid) return "new-run-issue";
     if (kind === "ticket" && (!instructionsValid || instructionsMissing)) return "new-run-instructions";
@@ -600,6 +618,8 @@ export function NewRunPage() {
     if (priorityNumber !== 0) body.priority = priorityNumber;
     if (chosenMachine) body.machine_id = chosenMachine;
     if (model.trim()) body.model = model.trim();
+    // The server's default can have changed since the page read it, so the run gets the agent that the form showed.
+    if (agents.shown || body.model !== undefined) body.agent = agent;
     if (projectAsk.send !== undefined) body.project = projectAsk.send;
     sending.current = true;
     mutation.mutate({ body, title: kind === "ticket" && !isTyped && answered?.status === "found" ? answered.title : undefined });
@@ -950,6 +970,23 @@ export function NewRunPage() {
                   )}
                 </fieldset>
               )}
+              {agents.shown && (
+                <AgentField
+                  choice={agents}
+                  chosen={chosenAgent}
+                  onChange={setChosenAgent}
+                  onTypeTask={
+                    kind === "ticket" && !isTyped && noTyped === null
+                      ? () => {
+                          setChosenSource("typed");
+                          // The button goes away with its reason.
+                          requestAnimationFrame(() => document.getElementById("new-run-agent")?.focus());
+                        }
+                      : undefined
+                  }
+                  disabled={noRepos}
+                />
+              )}
             </Step>
 
             {kind === "ticket" ? (
@@ -1027,6 +1064,7 @@ export function NewRunPage() {
                 </div>
                 <PresetField
                   pick={presetPick}
+                  otherAgent={otherTitle}
                   project={runProject?.name}
                   saved={presets}
                   chosen={chosenPreset}
@@ -1067,7 +1105,7 @@ export function NewRunPage() {
               onOpenChange={setOptionsOpen}
               testId="more-options"
               className="border-t border-line pt-5"
-              summary={<OptionsSummary set={optionsSet} problems={optionsProblems} noCostLimit={!costPending && maxCost.trim() === ""} defaultCost={costSource === "default" ? maxCost : undefined} />}
+              summary={<OptionsSummary otherAgent={otherTitle} set={optionsSet} problems={optionsProblems} noCostLimit={!costPending && maxCost.trim() === ""} defaultCost={costSource === "default" ? maxCost : undefined} />}
             >
               <div className="space-y-5">
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -1093,7 +1131,8 @@ export function NewRunPage() {
                     <Label htmlFor="new-run-model" className={fieldLabel}>
                       Model {optional}
                     </Label>
-                    <Input id="new-run-model" className="font-mono" value={model} onChange={(e) => setModel(e.target.value)} placeholder={presetModel === undefined ? "runner default" : `${presetModel} (preset)`} disabled={noRepos} spellCheck={false} />
+                    <Input id="new-run-model" className="font-mono" value={model} onChange={(e) => setModelText({ text: e.target.value, agent })} placeholder={otherTitle !== null ? `default of ${otherTitle}` : presetModel === undefined ? "runner default" : `${presetModel} (preset)`} disabled={noRepos} spellCheck={false} {...(otherTitle === null ? {} : { "aria-describedby": "model-hint" })} />
+                    {otherTitle !== null && <FieldHint id="model-hint">The name of a model of {otherTitle}. Empty: its own default.</FieldHint>}
                   </div>
                 </div>
                 <LabelsInput
@@ -1233,6 +1272,14 @@ export function NewRunPage() {
                     </dd>
                   </>
                 )}
+                {otherTitle !== null && !agentWrong && (
+                  <>
+                    <dt className="text-body text-muted">Agent</dt>
+                    <dd className="min-w-0 text-fg" data-testid="run-agent">
+                      {otherTitle}
+                    </dd>
+                  </>
+                )}
                 {(model.trim() || presetModel) && (
                   <>
                     <dt className="text-body text-muted">Model</dt>
@@ -1367,7 +1414,7 @@ export function NewRunPage() {
             setFilled((before) => ({
               prompt: kind === "prompt" ? prompt : before.prompt,
               instructions: kind === "ticket" ? instructions : before.instructions,
-              model,
+              model: modelText.text,
               maxCost: costValid ? costText : before.maxCost,
               priority: priorityValid ? priority : before.priority,
               labels,
@@ -1412,6 +1459,7 @@ function AutoDeliveryLine({ levels, project, verify, preset, plan }: { levels: r
 // The one control of how much checking a ticket run gets, "Verify only" too.
 function PresetField({
   pick,
+  otherAgent,
   project,
   saved,
   chosen,
@@ -1420,6 +1468,8 @@ function PresetField({
   gates,
 }: {
   pick: PresetChoice;
+  // The title of the agent when it is not Claude: the models of a preset are for Claude.
+  otherAgent: string | null;
   project: string | undefined;
   saved: readonly Preset[];
   chosen: string | null;
@@ -1429,7 +1479,8 @@ function PresetField({
   gates: { checked: boolean; onChange: (on: boolean) => void } | null;
 }) {
   const { preset, fallback, stale, lostDefault, notReadOnly } = pick;
-  const extras = presetExtras(preset);
+  const extras = presetExtras(otherAgent === null ? preset : { ...preset, model: undefined, review_model: undefined });
+  const modelLeftOut = otherAgent !== null && (preset.model !== undefined || preset.review_model !== undefined);
   const hold = presetHoldText(preset);
   const ofProject = project !== undefined && fallback.id !== FULL_PRESET.id;
   return (
@@ -1466,6 +1517,7 @@ function PresetField({
           <>
             {presetText(preset)}
             {extras.length > 0 && ` With ${cleanText(extras.join(", "))}.`}
+            {modelLeftOut && ` Its model is for Claude, so ${otherAgent} does not use it.`}
             {hold !== null && preset.review && ` It ${hold}: a person must approve.`}
           </>
         )}
@@ -1503,7 +1555,7 @@ function Step({ n, title, headingId, children }: { n: number; title: string; hea
   );
 }
 
-function OptionsSummary({ set, problems, noCostLimit, defaultCost }: { set: readonly string[]; problems: readonly string[]; noCostLimit: boolean; defaultCost: string | undefined }) {
+function OptionsSummary({ set, otherAgent, problems, noCostLimit, defaultCost }: { set: readonly string[]; otherAgent: string | null; problems: readonly string[]; noCostLimit: boolean; defaultCost: string | undefined }) {
   return (
     <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 break-words" data-testid="options-summary">
       {problems.length > 0 && <Mark kind="need" className="self-center" />}
@@ -1512,7 +1564,7 @@ function OptionsSummary({ set, problems, noCostLimit, defaultCost }: { set: read
           {p}
         </span>
       ))}
-      {set.length > 0 ? <span className="text-fg">{set.join(" · ")}</span> : <span>Any machine, the runner&apos;s model, priority 0.</span>}
+      {set.length > 0 ? <span className="text-fg">{set.join(" · ")}</span> : <span>Any machine, {otherAgent === null ? "the runner's model" : `the default model of ${otherAgent}`}, priority 0.</span>}
       {defaultCost !== undefined && <span>Cost limit ${defaultCost}.</span>}
       {noCostLimit && <span className="text-fg">No cost limit.</span>}
     </p>
@@ -1790,7 +1842,7 @@ function PlacementLine({ placement, concerns }: { placement: Placement; concerns
         )}
         <p className="mt-1 text-body text-muted">
           {placement.kind === "wait"
-            ? placement.fits
+            ? placement.fits || placement.then !== undefined
               ? (placement.then ?? "The run joins the queue and starts by itself when a machine is free. ")
               : "No machine fits this run now: it stays in the queue until a machine with the repo, the labels and the needed run kind is there. "
             : ""}

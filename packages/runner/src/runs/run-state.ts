@@ -1,9 +1,9 @@
-import { SHUTTING_DOWN, type Event, type RepoGates, type Stage } from "@brt/protocol";
+import { SHUTTING_DOWN, type AgentName, type Event, type RepoGates, type Stage } from "@brt/protocol";
 import type { DriverSession } from "@brt/testkit";
 import type { Forge, ForgeOptions, TicketRef, Tracker } from "../forge/adapters.ts";
 import type { HostSource } from "../forge/forge.ts";
 import { claudeState, nestedClaude } from "../workspace/guard.ts";
-import type { SessionMapper } from "../session/mapping.ts";
+import type { EventMapper } from "../session/mapping.ts";
 import type { RepoRecord, TicketRecord } from "./run-record.ts";
 import type { WorkflowInfo } from "../workspace/workflow-env.ts";
 import { clonesClaudeState } from "./workspace-run.ts";
@@ -15,7 +15,8 @@ export type EmitFor = (runId: string, sessionId: string | null, agentId: string 
 export interface LiveSession {
   run_id: string;
   session: DriverSession;
-  mapper: SessionMapper;
+  mapper: EventMapper;
+  agent: AgentName;
   // The first prompt waits for session.started, so its message.user carries the session id.
   heldPrompt: string | null;
   // The full instruction, when heldPrompt is the short one of a resumed conversation.

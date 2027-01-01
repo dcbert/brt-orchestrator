@@ -13,6 +13,9 @@ export const FIXTURES = {
   subagentInterrupt: fileURLToPath(new URL("../fixtures/subagent-interrupt.jsonl", import.meta.url)),
   // Claude Code 2.1.346 with the memory tools: a search and an expand of the main agent, then a search of a subagent.
   memoryTools: fileURLToPath(new URL("../fixtures/memory-tools.jsonl", import.meta.url)),
+  // Grok 1.0.122 over the Agent Client Protocol, as { process, message }: a turn that is cancelled during a command, then a
+  // second process that goes on with the conversation.
+  grokAcp: fileURLToPath(new URL("../fixtures/grok-acp.jsonl", import.meta.url)),
   // Stored events of a ticket run whose sessions are the recordings above (scripts/recorded-run.ts writes it).
   ticketRun: fileURLToPath(new URL("../fixtures/ticket-run.events.jsonl", import.meta.url)),
 };

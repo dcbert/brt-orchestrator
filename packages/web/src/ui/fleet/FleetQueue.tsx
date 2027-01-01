@@ -1,5 +1,6 @@
 import { ticketLabel, type Machine, type Run } from "@brt/protocol";
 import { useState, type ReactNode } from "react";
+import { otherAgent } from "../../agents/title.ts";
 import { Sentence } from "../../components/app/sentence.tsx";
 import { Disclosure } from "../../components/app/disclosure.tsx";
 import { IsolatedText } from "../../components/app/untrusted.tsx";
@@ -39,6 +40,12 @@ export function Waiting({ runs: queued, machines }: { runs: readonly Run[]; mach
               <li key={r.id} className="py-2.5">
                 <a href={runHref(r.id)} className="block rounded-sm text-body hover:bg-hover focus-visible:-outline-offset-2">
                   <span className="line-clamp-2 font-semibold [overflow-wrap:anywhere] text-ink">{runTitle(r)}</span>
+                  {otherAgent(r) !== null && (
+                    <span className="block text-muted">
+                      <span className="sr-only">Agent </span>
+                      {otherAgent(r)}
+                    </span>
+                  )}
                   <span className="mt-0.5 block [overflow-wrap:anywhere] text-fg">
                     <IsolatedText value={sentence(r.queued_reason ?? "waiting for a machine")} />
                   </span>

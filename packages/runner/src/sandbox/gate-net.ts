@@ -819,8 +819,8 @@ export function startGateProxy(socketPath: string, options: GateProxyOptions = {
   });
 }
 
-const SOCKET_NAME = /^gate-net-(\d+)(?:-[0-9a-f]{12})?\.sock$/;
-// Unix socket paths are limited to 107 bytes on Linux; the socket of a run adds 13 characters.
+const SOCKET_NAME = /^(?:gate-net|agent-net|agent-key)-(\d+)(?:-[0-9a-f]{12})?\.sock$/;
+// Unix socket paths are limited to 107 bytes on Linux; the socket of a run or of an agent adds up to 14 characters.
 const MAX_SOCKET_PATH = 87;
 
 const alive = (pid: number): boolean => {

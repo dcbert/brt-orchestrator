@@ -1,6 +1,7 @@
 import type { Machine, MachineToken, Project, Run } from "@brt/protocol";
 import { useRef, useState, type Ref } from "react";
 import { Ellipsis as IconEllipsis } from "lucide-react";
+import { otherAgent } from "../../agents/title.ts";
 import { fetchMachines, newMachineToken, removeMachine, updateMachine } from "../../api.ts";
 import { Line } from "../../components/app/line.tsx";
 import type { SuggestionProps } from "../../components/app/suggestion.tsx";
@@ -45,6 +46,7 @@ function Bays({ machine: m, holding, runsById }: { machine: Machine; holding: re
 function Bay({ id, run }: { id: string; run: Run | undefined }) {
   const stations = run ? stationsOf(run) : [];
   const at = stations.find((s) => s.state === "works");
+  const agent = run ? otherAgent(run) : null;
   const word = run === undefined ? "Running" : at && (run.state === "running" || run.state === "preparing") ? STATION_LABEL[at.id] : stateLabel(run);
   return (
     <li className="min-w-0">
@@ -55,6 +57,12 @@ function Bay({ id, run }: { id: string; run: Run | undefined }) {
           <span className="shrink-0 text-fg">{word}</span>
           {run && <span className="ml-auto min-w-0 truncate font-mono text-muted">{run.repo}</span>}
         </span>
+        {agent !== null && (
+          <span className="block text-muted">
+            <span className="sr-only">Agent </span>
+            {agent}
+          </span>
+        )}
       </a>
     </li>
   );

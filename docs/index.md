@@ -46,7 +46,7 @@ hero:
 **Not today, if**
 
 - you have no tests;
-- you need models other than Claude, or tickets and merge requests on GitLab;
+- you need models other than Claude ([Grok Build](guides/coding-agents.md) is an experiment), or tickets and merge requests on GitLab;
 - you need more than a trial on a Mac or on Windows: [Docker Desktop is experimental](guides/docker.md#docker-desktop-on-a-mac-or-on-windows);
 - you need roles, company sign-in or a hosted service.
 

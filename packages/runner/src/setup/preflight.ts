@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { brtCommand, claudeLoginFix, ghLoginCommand, inCompose, CHECKS_ACCESS_HELP, CHECKS_PREFLIGHT_ID, CONTENT_PREFLIGHT_ID, MAX_PREFLIGHT_CHECKS, MAX_PREFLIGHT_MESSAGE, RepoAlias, gatesAliasProblem, splitTicketKey, type Preflight, type PreflightCheck, isLocalProject } from "@brt/protocol";
+import { brtCommand, claudeLoginFix, ghLoginCommand, inCompose, CHECKS_ACCESS_HELP, CHECKS_PREFLIGHT_ID, CONTENT_PREFLIGHT_ID, MAX_PREFLIGHT_CHECKS, MAX_PREFLIGHT_MESSAGE, RepoAlias, gatesAliasProblem, splitTicketKey, type Preflight, type PreflightCheck, isLocalProject, AGENT_TITLES, AgentName, type MachineAgent } from "@brt/protocol";
 import { DEFAULT_FORGE, DEFAULT_TRACKER, createForge, createTracker, trackerRefusal, type AdapterTools, type ForgeOptions, type TicketRef, type Tracker } from "../forge/adapters.ts";
 import { bundledClaudeBinary, bundledClaudeCodeVersion, claudeLogin } from "./claude-check.ts";
 import { gitIdentityProblem } from "../delivery/deliver.ts";
@@ -40,6 +40,8 @@ export interface PreflightOptions {
   remote_check?: typeof remoteChecks;
   // Default: claudeCheck with the SDK's own binary. Tests pass a stub.
   claude_check?: (timeoutMs: number) => Promise<LocalCheck>;
+  // The coding agents of the worker besides Claude. Absent: none is looked for.
+  agents_check?: () => Promise<readonly MachineAgent[]>;
   // Default: gitVersionCheck with the git of PATH. Tests pass a fake git.
   git_version_check?: (stateDir: string, timeoutMs: number) => Promise<LocalCheck>;
   // The runner's sandbox, to check the sandbox settings of each repo in gates.json as a run does.
@@ -140,6 +142,16 @@ export async function claudeCheck(timeoutMs: number, bin: string | null = bundle
   if (login.ok) return check("claude_code", "ok", `${name} has a login (${login.method})`);
   return check("claude_code", "failed", noClaudeLogin(process.env), undefined, `${name}: ${login.reason}`);
 }
+
+// One check per agent that is installed, so a worker without another agent shows nothing. Claude has claudeCheck. A
+// warning and not a failure: a run with Claude does not need it.
+export const agentChecks = (agents: readonly MachineAgent[]): LocalCheck[] =>
+  agents.flatMap((agent) => {
+    const name = AgentName.safeParse(agent.name);
+    if (!name.success || name.data === "claude") return [];
+    const title = `${AGENT_TITLES[name.data]}${agent.version !== undefined ? ` ${agent.version}` : ""}`;
+    return [agent.ready ? check(`agent_${name.data}`, "ok", `${title} is ready`) : check(`agent_${name.data}`, "warn", agent.problem ?? `${title} is not ready`)];
+  });
 
 // deploy/worker-setup.sh writes the file when a person answers no. A login that is there but does not work is a problem.
 export function githubLeftOut(env: NodeJS.ProcessEnv): boolean {
@@ -414,8 +426,9 @@ export async function runPreflight(options: PreflightOptions): Promise<LocalPref
   const info = readInfo(options.workspace_root);
   const local = new Set(info === null || "error" in info ? [] : info.repos.filter((repo) => isLocalProject(repo.project)).map((repo) => repo.alias));
   // A repo check makes one network call and a few local ones; the tracker check at most two calls.
-  const [claude, gitVersion, identity, tracker, remotes, gates, noChecks, content] = await Promise.all([
+  const [claude, agents, gitVersion, identity, tracker, remotes, gates, noChecks, content] = await Promise.all([
     bounded("claude_code", timeoutMs + 1_000, async () => [await (options.claude_check ?? claudeCheck)(timeoutMs)]),
+    bounded("agents", timeoutMs + 1_000, async () => agentChecks((await options.agents_check?.()) ?? [])),
     bounded("git_version", timeoutMs + 1_000, async () => [await (options.git_version_check ?? gitVersionCheck)(options.state_dir, timeoutMs)]),
     bounded("git_identity", timeoutMs, async () => [await identityCheck(options.state_dir)]),
     bounded("tracker", 3 * timeoutMs, () => trackerAndRepos(options, timeoutMs)),
@@ -429,7 +442,7 @@ export async function runPreflight(options: PreflightOptions): Promise<LocalPref
   const trackerChecks = none.length > 0 ? tracker.filter((item) => !(item.id === "repos" && item.status === "skipped")) : tracker;
   const aliases = [...options.repos.keys()];
   const perRepo = remotes.flatMap((items, index) => [...items, ...(items.some((item) => item.id === "checkout") ? [] : (content[index] ?? [])), ...noChecks.filter((item) => item.repo === aliases[index]), ...gates.filter((item) => item.repo !== undefined && item.repo === aliases[index])]);
-  const checks = [...claude, ...gitVersion, ...identity, ...trackerChecks, ...none, ...perRepo, ...gates.filter((item) => item.repo === undefined)];
+  const checks = [...claude, ...agents, ...gitVersion, ...identity, ...trackerChecks, ...none, ...perRepo, ...gates.filter((item) => item.repo === undefined)];
   if (checks.length > MAX_PREFLIGHT_CHECKS) {
     const left = checks.length - MAX_PREFLIGHT_CHECKS + 1;
     checks.splice(MAX_PREFLIGHT_CHECKS - 1, checks.length, check("more", "warn", `${left} more checks are not shown`));
@@ -437,7 +450,7 @@ export async function runPreflight(options: PreflightOptions): Promise<LocalPref
   return { finished_at: new Date().toISOString(), duration_ms: Date.now() - started, checks };
 }
 
-const LABELS: Record<string, string> = { claude_code: "Claude Code", git_version: "git version", git_identity: "git identity", tracker: "tracker", repos: "REPOS", checkout: "checkout", fetch: "fetch", origin_head: "origin/HEAD", gates: "gates", checks_read: "PR checks", content: "files" };
+const LABELS: Record<string, string> = { claude_code: "Claude Code", agent_grok: "Grok Build", agents: "coding agents", git_version: "git version", git_identity: "git identity", tracker: "tracker", repos: "REPOS", checkout: "checkout", fetch: "fetch", origin_head: "origin/HEAD", gates: "gates", checks_read: "PR checks", content: "files" };
 
 // Plain text for a terminal.
 export function formatPreflight(preflight: LocalPreflight): string {

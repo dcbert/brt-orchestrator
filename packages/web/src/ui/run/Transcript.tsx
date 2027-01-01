@@ -1030,7 +1030,7 @@ function SessionFacts({ item }: { item: Of<"session"> }) {
       <span className="font-mono">{item.model}</span>
       <span className="font-mono break-all">{item.cwd}</span>
       <span>permissions: {item.permissionMode}</span>
-      {item.version && <span>Claude Code {item.version}</span>}
+      {(item.version !== undefined || item.program !== "Claude Code") && <span>{[item.program, item.version].filter(Boolean).join(" ")}</span>}
     </span>
   );
 }
