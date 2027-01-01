@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_TITLES } from "@brt/protocol";
@@ -254,15 +254,34 @@ const MAX_WALK = 500_000;
 const MAX_HIDDEN = 1_000;
 const MAX_INSTRUCTIONS_BYTES = 512 * 1024;
 
-// What a file holds, for a comparison. opencode loads none that is larger than 512 KB, so a large one is only that.
-function contentOf(path: string): string {
-  const info = statSync(path, { throwIfNoEntry: false });
-  if (!info?.isFile()) return "no file";
-  return info.size > MAX_INSTRUCTIONS_BYTES ? "too large" : createHash("sha256").update(readFileSync(path)).digest("hex");
+// What a file holds, for a comparison. opencode loads none that is larger than 512 KB, so a large one is only that. The
+// size that a file reports is not trusted: one of /proc reports 0 and has no end. And nothing outside of the clones is
+// read, since this runs in the runner and not in the sandbox.
+function contentOf(path: string, clones: readonly string[]): string {
+  const target = real(path);
+  if (!clones.some((clone) => within(real(clone), target))) return "outside of the clone";
+  let fd: number;
+  try {
+    fd = openSync(target, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  } catch (error) {
+    // ELOOP: a link that leads to nothing, or to itself.
+    return ["ENOENT", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "") ? "no file" : "unreadable";
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return "no file";
+    const bytes = Buffer.alloc(MAX_INSTRUCTIONS_BYTES + 1);
+    let size = 0;
+    for (let read = -1; read !== 0 && size < bytes.length; size += read) read = readSync(fd, bytes, size, bytes.length - size, null);
+    return size > MAX_INSTRUCTIONS_BYTES ? "too large" : createHash("sha256").update(bytes.subarray(0, size)).digest("hex");
+  } catch {
+    return "unreadable";
+  } finally {
+    closeSync(fd);
+  }
 }
 
 // Every entry with this name below the top of the clone, and what it holds. Of a link also where it leads.
-function nestedFiles(clone: string, name: string): Map<string, string> {
+function nestedFiles(clone: string, name: string, clones: readonly string[]): Map<string, string> {
   const found = new Map<string, string>();
   const folders = [clone];
   let entries = 0;
@@ -274,7 +293,7 @@ function nestedFiles(clone: string, name: string): Map<string, string> {
         // Another folder with this name is one that a session can write.
         if (path !== join(clone, ".git")) folders.push(path);
       }
-      else if (entry.name === name && dir !== clone) found.set(path, entry.isSymbolicLink() ? `${linkMark(path)}${contentOf(path)}` : contentOf(path));
+      else if (entry.name === name && dir !== clone) found.set(path, entry.isSymbolicLink() ? `${linkMark(path)}${contentOf(path, clones)}` : contentOf(path, clones));
     }
   }
   return found;
@@ -287,7 +306,7 @@ const linkMark = (path: string): string => `link to ${JSON.stringify([readlinkSy
 function hiddenFile(path: string, before: string | undefined, clones: readonly string[], runDir: string): string {
   const target = real(path);
   const same = lstatSync(path).isSymbolicLink() && before?.startsWith(linkMark(path)) === true;
-  return same && clones.some((clone) => within(clone, target) && !within(join(clone, ".git"), target)) && contentOf(target) !== "no file" ? target : noLink(path, relative(runDir, path));
+  return same && clones.some((clone) => within(clone, target) && !within(join(clone, ".git"), target)) && contentOf(target, clones) !== "no file" ? target : noLink(path, relative(runDir, path));
 }
 
 // A link is not hidden, since that would hide another part of the change.
@@ -313,7 +332,7 @@ function planted(runDir: string, agent: string, host: Pick<AgentHost, "settings"
   const places = clones.flatMap((clone) => host.settings.map((name) => ({ name, path: join(clone, name) })));
   const known = first(".first.json", () => places.filter(({ path }) => existsSync(path)).map(({ path }) => path), (kept) => (Array.isArray(kept) ? kept.map(String) : []));
   const { nested } = host;
-  const look = (): [string, string][] => (nested === undefined ? [] : clones.flatMap((clone) => [...nestedFiles(clone, nested)]));
+  const look = (): [string, string][] => (nested === undefined ? [] : clones.flatMap((clone) => [...nestedFiles(clone, nested, clones)]));
   const before = new Map<string, string>(nested === undefined ? [] : first(".first-nested.json", look, (kept) => (Array.isArray(kept) ? (kept as [string, string][]) : [])));
   if (!hide) return { settings: [], nested: [] };
   const settings = places.flatMap(({ name, path }) => (!known.includes(path) && lstatSync(path, { throwIfNoEntry: false }) ? [noLink(path, name)] : []));

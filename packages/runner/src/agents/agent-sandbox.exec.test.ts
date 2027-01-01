@@ -413,6 +413,27 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
       await expect(start({ workspace: undefined }, launcher(), "s4")).rejects.toThrow("node_modules/AGENTS.md in the clone as a link");
     });
 
+    it("does not read what a link leads to outside of the clone, also a file without an end", async () => {
+      for (const dir of ["old", "self", "new"]) mkdirSync(join(clone, dir));
+      symlinkSync("/proc/self/pagemap", join(clone, "old", "AGENTS.md"));
+      symlinkSync("AGENTS.md", join(clone, "self", "AGENTS.md"));
+      await (await start({}, launcher())).session.stop();
+      const review = await start({ workspace: undefined }, launcher(), "s2");
+      expect(review.session.notes ?? []).toEqual([]);
+      await review.session.stop();
+      symlinkSync("/proc/self/pagemap", join(clone, "new", "AGENTS.md"));
+      await expect(start({ workspace: undefined }, launcher(), "s3")).rejects.toThrow("new/AGENTS.md in the clone as a link");
+    });
+
+    it("compares a large instruction file without reading all of it", async () => {
+      mkdirSync(join(clone, "big"));
+      writeFileSync(join(clone, "big", "AGENTS.md"), "x".repeat(600 * 1024));
+      await (await start({}, launcher())).session.stop();
+      const review = await start({ workspace: undefined }, launcher(), "s2");
+      expect(review.session.notes ?? []).toEqual([]);
+      await review.session.stop();
+    });
+
     it("keeps the settings of the repo read-only", async () => {
       writeFileSync(join(clone, "opencode.json"), "{}");
       const { sh } = await start({}, launcher());
