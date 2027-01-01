@@ -11,7 +11,7 @@ import type { StartSessionOptions } from "@brt/testkit";
 import { startGateProxy } from "../sandbox/gate-net.ts";
 import { createGateSandbox, type ResolvedSandbox, type SandboxContext, type SandboxSettings } from "../sandbox/sandbox.ts";
 import { runShell } from "../gates/gates.ts";
-import { runProcesses } from "../session/run-processes.ts";
+import { runProcesses, withMountIn } from "../session/run-processes.ts";
 import { steps } from "../testing/acp-test-support.ts";
 import { sandboxMissing } from "../testing/sandbox-test-support.ts";
 import { removeTree } from "../workspace/workspace.ts";
@@ -201,16 +201,22 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
     await sh("trap '' TERM HUP; (setsid sleep 321 >/dev/null 2>&1 &) ; (setsid bash -c \"trap '' TERM; while :; do sleep 1; done\" >/dev/null 2>&1 &)");
     expect(runProcesses("none", runDir)?.length).toBeGreaterThan(2);
     await Promise.all([session.stop(), session.stop()]);
-    expect(runProcesses("none", runDir)).toEqual([]);
+    expect(left()).toEqual([]);
     expect(readdirSync(join(state, "net"))).toEqual([]);
   });
+
+  // Without the filter a bwrap of another test file counts too, while it starts or ends.
+  const left = () => {
+    const found = runProcesses("none", runDir);
+    return found && withMountIn(found, runDir);
+  };
 
   it("waits until nothing of the session can write, also when the program ends by itself", async () => {
     for (let i = 0; i < 4; i += 1) {
       const { sh, session } = await start();
       await sh(`for k in $(seq 20); do (setsid ${process.execPath} -e 'const fs=require("fs"); for(;;) fs.appendFileSync("${clone}/w'$k'","x")' >/dev/null 2>&1 &); done; sleep 1`);
       await session.stop();
-      expect(runProcesses("none", runDir)).toEqual([]);
+      expect(left()).toEqual([]);
       const size = () => readdirSync(clone).filter((name) => name.startsWith("w")).reduce((sum, name) => sum + statSync(join(clone, name)).size, 0);
       const before = size();
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -233,7 +239,7 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
     await sh("true");
     await session.stop();
     expect(session.child.exitCode).toBe(0);
-    expect(runProcesses("none", runDir)).toEqual([]);
+    expect(left()).toEqual([]);
   });
 
   it("fails when a process of the sandbox is left, and kills it", async () => {
@@ -241,7 +247,7 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
     await sh("true");
     sessions.pop();
     await expect(session.stop()).rejects.toThrow(/processes of the agent did not end/);
-    await expect.poll(() => runProcesses("none", runDir), { timeout: 3_000 }).toEqual([]);
+    await expect.poll(left, { timeout: 3_000 }).toEqual([]);
     expect(readdirSync(join(state, "net"))).toEqual([]);
   });
 
@@ -485,7 +491,7 @@ fetch(process.env.GROK_CLI_CHAT_PROXY_BASE_URL + "/models", { headers: { authori
     it("writes a file in a turn, and goes on with the same conversation in a new process for the next", async () => {
       const one = run(steps(["write", join(clone, "one.txt")], ["text", "one"]));
       await expect.poll(() => one.turns().length, { timeout: 10_000 }).toBe(1);
-      expect(runProcesses("none", runDir)).toEqual([]);
+      expect(left()).toEqual([]);
       one.session.send(steps(["write", join(clone, "two.txt")], ["text", "two"]), "u2");
       await expect.poll(() => one.turns().length, { timeout: 10_000 }).toBe(2);
       expect(one.turns().map((turn) => [turn.outcome, turn.summary])).toEqual([["success", "one"], ["success", "two"]]);
