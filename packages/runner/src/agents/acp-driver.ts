@@ -4,7 +4,7 @@ import { errorText } from "../runs/run-state.ts";
 import { OutputQueue } from "../session/output-queue.ts";
 import { AcpConnection, AcpError, fields, type Fields } from "./acp-connection.ts";
 import { ACP_SESSION, ACP_TURN, ACP_UPDATE, MAX_OPEN_TOOLS, toolId, toolUpdate, turnCost, type AcpTurn, type CutReason } from "./acp-mapper.ts";
-import type { AgentProcess, AgentProfile, LaunchAgent } from "./agent-process.ts";
+import type { AgentProcess, AgentProfile, LaunchAgent, ModelUse } from "./agent-process.ts";
 import { agentTitle } from "./profiles.ts";
 
 const PROTOCOL = 1;
@@ -80,8 +80,8 @@ class AcpSession implements DriverSession {
   private readonly tools = new Map<string, boolean>();
   private checkedAt = -Infinity;
   private check: NodeJS.Timeout | undefined;
-  private spent = 0;
-  private costKnown = true;
+  // The turns that ended, each with the count of its login proxy, which can still grow for some time.
+  private readonly turns: { turn: AcpTurn; use: (() => ModelUse) | undefined }[] = [];
 
   constructor(launch: LaunchAgent, profile: AgentProfile, options: StartSessionOptions, times: AcpTimes) {
     this.launch = launch;
@@ -148,34 +148,55 @@ class AcpSession implements DriverSession {
 
   private async turn(prompt: Prompt): Promise<void> {
     const began = performance.now();
-    const ended = (rest: Partial<AcpTurn>): void => {
+    const ended = (rest: Partial<AcpTurn>, use?: () => ModelUse): void => {
       const turn: AcpTurn = { ...rest, sent: prompt.sent, model_calls: prompt.calls, model_output: prompt.output && this.profile.reports_cost === true, duration_ms: performance.now() - began };
       if (prompt.cut !== null) turn.cut = prompt.cut;
       if (prompt.denied) turn.denied = true;
       if (prompt.uuid !== undefined) turn.user_message_uuid = prompt.uuid;
-      const { usd, known } = turnCost(turn);
-      this.spent += usd ?? 0;
-      if (!known) this.costKnown = false;
+      this.turns.push({ turn, use });
       this.messages.push({ type: ACP_TURN, ...turn });
     };
     const refused = this.overBudget();
     if (refused !== null) return ended({ refused });
     const link = await this.connect(prompt);
     const answer = prompt.cut === null ? await this.ask(link, prompt) : {};
+    link.process.end_turn?.();
     const login_problem = link.process.login_problem?.() ?? null;
     const not_ended = await this.disconnect();
     const model_use = link.process.model_use?.();
+    const over = link.process.over_budget?.() ?? null;
     clearTimeout(this.check);
     this.check = undefined;
     this.checkFiles();
-    ended({ ...answer, ...(model_use === undefined ? {} : { model_use }), ...(not_ended === null ? {} : { not_ended }), ...(login_problem === null ? {} : { login_problem }) });
+    const spent = this.cost().usd + (turnCost({ ...answer, sent: true, model_calls: prompt.calls, duration_ms: 0, ...(model_use === undefined ? {} : { model_use }) }).usd ?? 0);
+    const refusedCall = over === null ? null : this.budgetText(over === "spent" ? spent : null, `stopped ${this.title} before its next model call`);
+    ended({ ...answer, ...(refusedCall === null ? {} : { refused: refusedCall }), ...(model_use === undefined ? {} : { model_use }), ...(not_ended === null ? {} : { not_ended }), ...(login_problem === null ? {} : { login_problem }) }, link.process.model_use?.bind(link.process));
+  }
+
+  private cost(): { usd: number; known: boolean } {
+    const all = this.turns.map(({ turn, use }) => turnCost(use === undefined ? turn : { ...turn, model_use: use() }));
+    return { usd: all.reduce((sum, { usd }) => sum + (usd ?? 0), 0), known: all.every(({ known }) => known) };
+  }
+
+  // spent: null when a cost is not known.
+  private budgetText(spent: number | null, what: string): string {
+    const max = `$${(this.options.limits.max_cost_usd ?? 0).toFixed(2)}`;
+    return spent === null ? `${this.title} did not say what an earlier answer cost, so the limit of ${max} cannot be kept and the runner ${what}` : `the session has used $${spent.toFixed(2)} of its ${max}, so the runner ${what}`;
   }
 
   private overBudget(): string | null {
     const max = this.options.limits.max_cost_usd;
     if (max === undefined) return null;
-    if (this.spent >= max) return `the session has used $${this.spent.toFixed(2)} of its $${max.toFixed(2)}, so the runner did not send this message to ${this.title}`;
-    return this.costKnown ? null : `${this.title} did not say what an earlier turn cost, so the limit of $${max.toFixed(2)} cannot be kept and the runner did not send this message`;
+    const { usd, known } = this.cost();
+    const what = `did not send this message to ${this.title}`;
+    if (usd >= max) return this.budgetText(usd, what);
+    return known ? null : this.budgetText(null, what);
+  }
+
+  // What is left of the limit, for the login proxy, which keeps it during the turn.
+  private launchOptions(): StartSessionOptions {
+    const { limits } = this.options;
+    return limits.max_cost_usd === undefined ? this.options : { ...this.options, limits: { ...limits, max_cost_usd: Math.max(0, limits.max_cost_usd - this.cost().usd) } };
   }
 
   // Waits for the work, at most ms, and not after a stop.
@@ -242,7 +263,7 @@ class AcpSession implements DriverSession {
   private async start(): Promise<Link> {
     const { model } = this.options;
     if (model !== undefined && !MODEL.test(model)) throw new Error(`"${model}" is not a valid name of a model`);
-    const launching = this.launch(this.profile, this.options, this.home);
+    const launching = this.launch(this.profile, this.launchOptions(), this.home);
     let process: AgentProcess;
     try {
       process = await this.limited(launching, this.times.launch_ms, `${this.title} did not start within ${this.times.launch_ms / 1000} s`);

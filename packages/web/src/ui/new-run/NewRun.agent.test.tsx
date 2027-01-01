@@ -79,9 +79,9 @@ describe("the agent in the New run form", () => {
     typeTask();
     choose("grok");
     expect(screen.getByTestId("run-agent").textContent).toBe("Grok Build");
-    expect(hint()).toContain("checked after each turn of Grok Build, so a turn can go above it");
+    expect(hint()).toContain("Grok Build is experimental.");
     options();
-    expect(document.getElementById("cost-hint")?.textContent).toContain("after each turn of Grok Build");
+    expect(document.getElementById("cost-hint")?.textContent).toContain("its last model call can go above it");
     expect((await start()).agent).toBe("grok");
   });
 

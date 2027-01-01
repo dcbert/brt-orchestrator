@@ -4,6 +4,7 @@ import { createServer, request as httpRequest, type ClientRequest, type Incoming
 import { Agent, request as httpsRequest } from "node:https";
 import type { Socket } from "node:net";
 import { StringDecoder } from "node:string_decoder";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { AgentLogin, StoredLogin } from "./agent-login.ts";
 import type { ModelUse } from "./agent-process.ts";
 
@@ -25,6 +26,8 @@ export interface ModelProxyOptions {
   // A path to GET that shows whether the host accepts a login, and costs nothing.
   probe: string;
   login: AgentLogin;
+  // Once the answers of the host cost this much, no more requests to the model are passed on.
+  max_cost_usd?: number;
   log?: (message: string) => void;
   max_open?: number;
   max_body_bytes?: number;
@@ -47,6 +50,8 @@ export interface ModelHeaders {
 
 export interface ModelProxy {
   use(): ModelUse;
+  over(): "spent" | "unknown" | null;
+  endTurn(): void;
   // Set while the host refuses the login: a text for the person.
   problem(): string | null;
   close(): Promise<void>;
@@ -58,6 +63,13 @@ const MAX_BODY_BYTES = 32 * 1024 * 1024;
 const MAX_HELD_BYTES = 64 * 1024 * 1024;
 // One event of an answer. The one that tells the usage repeats the whole answer.
 const MAX_EVENT_CHARS = 8 * 1024 * 1024;
+// After the end: how long close() waits for the answers that are still coming, and how long they may come after that.
+const LAST_ANSWERS_MS = 3_000;
+const LATE_ANSWERS_MS = 120_000;
+const MAX_UNTOLD = 3;
+const ENCODINGS = ["zstd", "gzip", "br", "deflate"];
+// Headers that say nothing to the host, or that the proxy sets itself.
+const KNOWN = new Set(["connection", "keep-alive", "host", "authorization", "content-length", "transfer-encoding", "accept-encoding", "cookie"]);
 const PROBE_MS = 15_000;
 const PROBE_KEPT_MS = 30_000;
 const MAX_HEADER_BYTES = 32 * 1024;
@@ -79,7 +91,8 @@ function requestHeaders(req: IncomingMessage, options: ModelProxyOptions, login:
   const headers: OutgoingHttpHeaders = {};
   for (const name of options.headers.pass) {
     const value = req.headers[name];
-    if (typeof value === "string" && !skip.has(name) && /^[\x20-\x7e]{0,512}$/.test(value)) headers[name] = value;
+    if (typeof value !== "string" || skip.has(name) || !/^[\x20-\x7e]{0,512}$/.test(value) || (name === "content-encoding" && !ENCODINGS.includes(value))) continue;
+    headers[name] = value;
   }
   for (const name of options.headers.user) if (req.headers[name] !== undefined && login.ids.user !== undefined) headers[name] = login.ids.user;
   Object.assign(headers, loginHeaders(options, login));
@@ -96,7 +109,8 @@ const fields = (value: unknown): Record<string, unknown> => (typeof value === "o
 const TICKS_PER_USD = 1e10;
 
 // Adds the usage that an answer of the model tells: in its last event, or in the one object of an answer without events.
-function countUsage(answer: IncomingMessage, use: ModelUse): void {
+// Counted only with its cost.
+function countUsage(answer: IncomingMessage, use: ModelUse, told: (usd: number) => void): void {
   const decoder = new StringDecoder("utf8");
   let line = "";
   let skipping = false;
@@ -109,11 +123,14 @@ function countUsage(answer: IncomingMessage, use: ModelUse): void {
       const response = event.type === undefined || event.object === "response" ? event : /^response\.(completed|incomplete|failed)$/.test(String(event.type)) ? fields(event.response) : {};
       if (typeof response.usage !== "object" || response.usage === null) return;
       const usage = fields(response.usage);
+      const ticks = usage.cost_in_usd_ticks;
+      if (typeof ticks !== "number" || !Number.isFinite(ticks) || ticks <= 0) return;
       done = true;
+      told(ticks / TICKS_PER_USD);
       use.counted += 1;
       use.input_tokens += count(usage.input_tokens);
       use.output_tokens += count(usage.output_tokens);
-      use.cost_usd += count(usage.cost_in_usd_ticks) / TICKS_PER_USD;
+      use.cost_usd += ticks / TICKS_PER_USD;
     } catch {
       // Not a whole event: stays uncounted, which `requests` shows.
     }
@@ -181,13 +198,43 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
   let held = 0;
   let open = 0;
   let problem: string | null = null;
+  // Passed on to the model, whatever the host answered.
+  let passed = 0;
   let full = false;
+  let over: "spent" | "unknown" | null = null;
+  let turnEnded = false;
+  // Requests to the model whose answer has not ended.
+  const coming = new Set<ClientRequest>();
+  // The answers that ended and did not tell their cost.
+  let untold = 0;
+  let dearest = 0;
 
   const say = (res: ServerResponse, status: number, message: string) => {
     if (res.headersSent || res.destroyed) return void res.destroy();
     // The rest of a request that is refused is not read.
     res.writeHead(status, { "content-type": "application/json", connection: "close" });
     res.end(JSON.stringify({ error: { message, type: "brt_login_proxy" } }));
+  };
+
+  const dropped = (req: IncomingMessage) => {
+    for (const name of Object.keys(req.headers)) {
+      if (KNOWN.has(name) || options.headers.pass.includes(name) || options.headers.user.includes(name) || options.headers.fixed[name] !== undefined) continue;
+      tellHeader(name);
+    }
+    const encoding = req.headers["content-encoding"];
+    if (encoding !== undefined && !ENCODINGS.includes(encoding)) tellHeader("content-encoding");
+  };
+  const tellHeader = (name: string) => {
+    if (told.has(name) || told.size >= MAX_TOLD || !/^[a-z0-9-]{1,60}$/.test(name)) return;
+    told.add(name);
+    options.log?.(`the login proxy left out the header ${name}, which it does not know`);
+  };
+
+  const budget = (): "spent" | "unknown" | null => {
+    if (options.max_cost_usd === undefined) return null;
+    // A line that breaks once is no reason to end a turn: such an answer counts as the dearest one so far.
+    if (untold > MAX_UNTOLD) return "unknown";
+    return use.cost_usd + untold * dearest >= options.max_cost_usd ? "spent" : null;
   };
 
   const tell = (what: string) => {
@@ -202,18 +249,38 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
     return target ? httpRequest({ ...common, host: target.host, port: target.port }) : httpsRequest({ ...common, agent: DIRECT, host: options.host, port: 443, servername: options.host });
   };
 
-  const ask = (req: IncomingMessage, res: ServerResponse, path: string, body: readonly Buffer[], login: StoredLogin): Promise<IncomingMessage> =>
+  // The host works on a request to the model, and takes money for it, also when the client is gone. So its answer is read
+  // to the end.
+  const ask = (req: IncomingMessage, res: ServerResponse, path: string, body: readonly Buffer[], login: StoredLogin, model: boolean): Promise<IncomingMessage> =>
     new Promise((resolve, reject) => {
       if (res.destroyed) return reject(new Error("the client went away"));
       const upstream = connect(req.method, path, requestHeaders(req, options, login, body.reduce((sum, chunk) => sum + chunk.length, 0)));
       const gone = () => upstream.destroy();
-      res.once("close", gone);
+      let status: number | null = null;
+      if (model) {
+        coming.add(upstream);
+        use.requests += 1;
+      } else res.once("close", gone);
       upstream.once("close", () => {
         res.off("close", gone);
         reject(new Error("closed without an answer"));
+        if (!model) return;
+        coming.delete(upstream);
+        const refused = status === null ? !upstream.writableFinished : status >= 300;
+        if (refused) use.requests -= 1;
+        else if (!costTold.has(upstream)) untold += 1;
       });
       upstream.setTimeout(idleMs, () => upstream.destroy(new Error("timed out")));
-      upstream.once("response", resolve);
+      upstream.once("response", (answer) => {
+        status = answer.statusCode ?? 502;
+        // Held until it goes on to the client: the first listener would start it before that.
+        if (model) answer.pause();
+        if (model && status >= 200 && status < 300) countUsage(answer, use, (usd) => {
+          costTold.add(upstream);
+          dearest = Math.max(dearest, usd);
+        });
+        resolve(answer);
+      });
       upstream.on("error", reject);
       upstream.on("upgrade", (_answer, socket: Socket) => {
         socket.destroy();
@@ -222,6 +289,7 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
       for (const chunk of body) upstream.write(chunk);
       upstream.end();
     });
+  const costTold = new WeakSet<ClientRequest>();
 
   // Whether the host refuses the login itself, asked with a request that nothing in the sandbox had a part in. Anything
   // but a 401 speaks for the login, and no answer for nothing.
@@ -254,14 +322,21 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
       tell(what.split("?")[0] as string);
       return say(res, 404, "BRT: the login proxy does not pass this request on");
     }
-    if (open >= maxOpen) return say(res, 503, "BRT: too many requests to the model at the same time");
+    if (Math.max(open, coming.size) >= maxOpen) return say(res, 503, "BRT: too many requests to the model at the same time");
     const model = what === options.model.request;
-    if (model && use.requests >= options.model.max) {
+    if (model && turnEnded) return say(res, 400, "BRT: the turn has ended, so the model is not asked any more");
+    const spent = model ? budget() : null;
+    if (spent !== null) {
+      over ??= spent;
+      return say(res, 400, "BRT: the cost limit of this session is reached, so the model is not asked any more");
+    }
+    if (model && passed >= options.model.max) {
       if (!full) options.log?.(`the login proxy passes on no more requests to the model in this turn: it had ${options.model.max}`);
       full = true;
       return say(res, 400, `BRT: this turn had its ${options.model.max} requests to the model, and gets no more`);
     }
-    if (model) use.requests += 1;
+    if (model) passed += 1;
+    dropped(req);
     open += 1;
     res.once("close", () => (open -= 1));
     let mine = 0;
@@ -283,7 +358,7 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
     let now = await options.login.current();
     for (let round = 0; "login" in now; round += 1) {
       const { login } = now;
-      const answer = await ask(req, res, path, body, login);
+      const answer = await ask(req, res, path, body, login, model);
       const status = answer.statusCode ?? 502;
       if (status === 401) {
         answer.destroy();
@@ -306,7 +381,13 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
       }
       if (status < 300) problem = null;
       answer.on("error", () => res.destroy());
-      if (model && status < 300) countUsage(answer, use);
+      if (model) {
+        res.once("close", () => {
+          answer.unpipe(res);
+          answer.resume();
+        });
+        if (res.destroyed) return void answer.resume();
+      }
       res.writeHead(status, responseHeaders(answer, login.key));
       res.flushHeaders();
       answer.pipe(res);
@@ -338,12 +419,23 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
       done({
         problem: () => problem,
         use: () => ({ ...use }),
-        close: () =>
-          new Promise<void>((closed) => {
+        over: () => over,
+        endTurn: () => void (turnEnded = true),
+        async close() {
+          turnEnded = true;
+          await new Promise<void>((closed) => {
             server.close(() => closed());
             server.closeAllConnections();
             rmSync(options.socket, { force: true });
-          }),
+          });
+          const until = performance.now() + LAST_ANSWERS_MS;
+          while (coming.size > 0 && performance.now() < until) await sleep(20);
+          if (coming.size === 0) return;
+          for (const upstream of coming) upstream.socket?.unref();
+          setTimeout(() => {
+            for (const upstream of coming) upstream.destroy();
+          }, LATE_ANSWERS_MS).unref();
+        },
       });
     });
   });

@@ -30,6 +30,15 @@ export class AcpError extends Error {
   }
 }
 
+// Grok says only "Internal error" in the message, and in data what the service answered.
+function errorReason(data: unknown, message: unknown): string {
+  const { message: inner, http_status } = fields(data);
+  const reason = typeof data === "string" ? data : typeof inner === "string" ? inner : "";
+  const status = Number.isInteger(http_status) ? ` (HTTP status ${http_status as number})` : "";
+  const text = redactText(reason.slice(0, 2 * MAX_ERROR_TEXT)).slice(0, MAX_ERROR_TEXT).trim();
+  return text === "" || text === message ? status : `: ${text}${text.includes(String(http_status)) ? "" : status}`;
+}
+
 export interface AcpHandlers {
   notification(method: string, params: Fields): void;
   // undefined: the client does not have this method.
@@ -170,8 +179,8 @@ export class AcpConnection {
     this.waiting.delete(id as number);
     clearTimeout(waiting.timer);
     if (error === undefined || error === null) return waiting.resolve(fields(result));
-    const { code, message: text } = fields(error);
-    waiting.reject(new AcpError(typeof code === "number" ? code : INTERNAL_ERROR, typeof text === "string" && text !== "" ? text.slice(0, MAX_ERROR_TEXT) : "no reason given"));
+    const { code, message: text, data } = fields(error);
+    waiting.reject(new AcpError(typeof code === "number" ? code : INTERNAL_ERROR, `${typeof text === "string" && text !== "" ? text.slice(0, MAX_ERROR_TEXT) : "no reason given"}${errorReason(data, text)}`));
   }
 
   private answer(id: string | number, method: string, params: Fields): void {

@@ -26,19 +26,26 @@ export interface AgentProcess {
   // Set while the service refuses the login of the worker: a text for the person, who has to log in again. An agent may
   // show only a part of what the login proxy answered, so the driver puts this text on the turn that failed.
   login_problem?(): string | null;
+  // What this session does not see or cannot do, and the person and the agent have to know.
+  notes?: string[];
+  // Why the login proxy refused a request to the model because of limits.max_cost_usd, the amount that this launch may
+  // spend. "unknown": an answer did not tell its cost. null: it refused none.
+  over_budget?(): "spent" | "unknown" | null;
+  // The turn has ended: no request to the model is passed on any more.
+  end_turn?(): void;
   // What the login proxy saw since this launch, whatever the agent says. It counts what every command in the sandbox
-  // asked too. It stays readable after stop().
+  // asked too. It stays readable after stop(), and can
+  // still grow for two minutes: the proxy reads an answer to its end also when the agent is gone.
   model_use?(): ModelUse;
 }
 
 export interface ModelUse {
-  // Requests to the model that were passed on.
+  // Requests to the model that the host answered, or that broke off. Not the ones that it refused.
   requests: number;
-  // Those whose answer told its usage. The others were cut, failed or are still open, and can have cost something.
+  // Those whose answer told its cost. The others broke off, said nothing of it or are still open.
   counted: number;
   input_tokens: number;
   output_tokens: number;
-  // Only the part that the service put into its answers; 0 when it told none.
   cost_usd: number;
 }
 

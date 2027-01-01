@@ -60,11 +60,11 @@ A message of the agent is cut at 100,000 characters, the limit of an event. A nu
 
 ## Cost and limits
 
-The agent reports the cost with the result of a turn, also of a cancelled one. BRT has no price table and does not guess: the cost of a turn is the higher number of the agent and of the login proxy, which reads the usage in the answers of the model. When neither gives a cost that can be true (missing, negative, or zero after work of the model), the cost is unknown and the usage is marked `incomplete`. It is also marked when the proxy did not see the usage of every request. That alone does not stop a run whose agent told its cost: Grok makes small extra calls. The proxy limits the requests of a turn too, see [Sandbox and policy](sandbox.md#agent-sandbox). During a turn there are only tokens.
+The agent reports the cost with the result of a turn, also of a cancelled one. BRT has no price table and does not guess: the cost of a turn is the higher number of the agent and of the login proxy, which reads the usage in the answers of the model. The proxy reads an answer to its end also when the agent is gone. A request that the host refused costs nothing. When an answer did not tell a cost that can be true (missing, negative, or zero), the cost is not fully known and the usage is marked `incomplete`, whatever the agent says. After the end of a turn the proxy passes no more requests to the model on. The proxy limits the requests of a turn too, see [Sandbox and policy](sandbox.md#agent-sandbox). During a turn there are only tokens.
 
 | Limit | What happens |
 |---|---|
-| `max_cost_usd` | Checked after each turn. Above it, or when an earlier cost is not known, the next message is not sent, and the turn ends with `budget_exceeded`. **One turn can go over the limit**, because nothing says the cost while it runs |
+| `max_cost_usd` | The login proxy keeps it during the turn: when the answers so far cost what is left, it refuses the next call, and the turn ends with `budget_exceeded`. As with Claude, the last model call can go above the limit, and so can calls that run at the same time. An answer without a cost counts as much as the dearest one so far; after more than three of them the proxy refuses too. When the cost of an earlier turn is not fully known, the next message is not sent |
 | `max_turns` | The runner counts the model calls of a turn and cancels the turn when the agent wants to go on after the last one. An agent that does not report its model calls has no such limit |
 | `max_wall_ms` | As for Claude: the runner interrupts and stops the session |
 

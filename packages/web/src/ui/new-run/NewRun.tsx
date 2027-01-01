@@ -1182,7 +1182,6 @@ export function NewRunPage() {
                     valid={costValid}
                     disabled={noRepos}
                     restore={presetCost ?? defaultCost}
-                    otherAgent={otherTitle}
                     noDefault={takesDefault ? null : kind === "prompt" ? "a prompt run" : "a run on a whole workspace"}
                   />
                   <PriorityField value={priority} onChange={setPriority} valid={priorityValid} disabled={noRepos} />
@@ -1762,12 +1761,10 @@ function PriorityField({ value, onChange, valid, disabled }: { value: string; on
 type CostSource = "own" | "preset" | "default" | "none";
 
 // `restore`: what the field fills in by itself. `noDefault`: the sort of run that gets no default limit.
-function MaxCostField({ value, source, onChange, onRestore, valid, disabled, restore, noDefault, otherAgent }: { value: string; source: CostSource; onChange: (v: string) => void; onRestore: () => void; valid: boolean; disabled: boolean; restore: number | undefined; noDefault: string | null; otherAgent: string | null }) {
+function MaxCostField({ value, source, onChange, onRestore, valid, disabled, restore, noDefault }: { value: string; source: CostSource; onChange: (v: string) => void; onRestore: () => void; valid: boolean; disabled: boolean; restore: number | undefined; noDefault: string | null }) {
   const empty = value.trim() === "";
   const atLimit =
-    otherAgent !== null
-      ? `The limit is checked after each turn of ${otherAgent}, so a turn can go above it. Then the run stops and asks you.`
-      : noDefault === null
+    noDefault === null
       ? "At the limit the run stops and asks you; its last model call can go above it."
       : `At the limit the run stops; ${noDefault} cannot raise its limit and go on. Its last model call can go above it.`;
   return (

@@ -59,7 +59,7 @@ Say for example `Start a BRT run for issue 123 of web-shop`, or `Start a BRT run
 - **Nothing is delivered until a person approves it.** [Automatic delivery](automatic-delivery.md) never delivers such a run.
 - **A prompt run has no approval.** It ends with an answer. Unless it has `mode: verify`, its session may change files in its own clone and runs only commands that read; it has no web and no MCP access, and BRT never commits, pushes or delivers from a prompt run.
 
-The most one token can start in an hour is therefore runs per hour times the cost limit. **This is not exact for Grok Build:** its limit is checked only after each turn, so one long turn can cost more than the limit. The answer of `start_run` says it for such a run. A run stops at its cost limit as every run does; a person can raise the limit in the page, the session cannot.
+The most one token can start in an hour is therefore runs per hour times the cost limit. The last model call of a run can go above its limit. A run stops at its cost limit as every run does; a person can raise the limit in the page, the session cannot.
 
 **A typed task.** `start_run` takes `task`, `{ title, text? }`, in place of a ticket: a title of one line, at most 200 characters, and a text of at most 20,000. It runs on one repo, not on a workspace, and the limits above count for it too. Nothing is pushed. A person approves the change on the Evaluate page and downloads it on the run page as a patch file. `get_run` says when the file is there; no tool gives the file. The agent of the run is told that another AI session wrote the task, and gets it as data, as the text of an issue.
 

@@ -20,6 +20,11 @@ const grok: AgentProfile = {
     GROK_SUBAGENTS: "0",
     GROK_WORKFLOWS: "0",
     GROK_GOAL: "0",
+    // Calls to the model after the end of a turn, when its process is stopped.
+    GROK_TURN_SUMMARY: "0",
+    GROK_TITLE_REFRESH: "0",
+    GROK_SESSION_RECAP: "0",
+    GROK_PROMPT_SUGGESTIONS: "0",
     // Nobody is there to answer.
     GROK_ASK_USER_QUESTION: "0",
     GROK_CLAUDE_MCPS_ENABLED: "false",

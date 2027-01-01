@@ -17,6 +17,10 @@ const attempt = <T>(read: () => T): T | null => {
 // mountinfo writes a space, a tab, a newline and a backslash as octal.
 const escaped = (path: string): string => path.replace(/[ \t\n\\]/g, (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, "0")}`);
 
+/** Of these processes, the ones that surely have a mount inside the folder: a sandbox that cannot be read is not one. */
+export const withMountIn = (processes: readonly RunProcess[], dir: string, proc = "/proc"): RunProcess[] =>
+  processes.filter(({ pid }) => attempt(() => readFileSync(`${proc}/${pid}/mountinfo`, "utf8"))?.includes(`${escaped(dir)}/`) === true);
+
 /**
  * The processes of this user that belong to a session or a command of the run: a sandbox that has a mount inside the run
  * folder, or a process with BRT_RUN_ID of the run that names the folder in its environment or works in it. The mounts are

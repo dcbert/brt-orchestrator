@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_TITLES } from "@brt/protocol";
 import type { StartSessionOptions } from "@brt/testkit";
@@ -9,7 +9,7 @@ import { childrenOf } from "../sandbox/command-limit.ts";
 import { gateProxySocketPath, startGateProxy, type GateProxy, type GateProxyOptions } from "../sandbox/gate-net.ts";
 import { AGENT_HOME_DIR, DEFAULT_HOME_RW, bwrapArgs, isDir, protectedPaths, real, runKeep, within, workerHiding, type GateSandbox, type ResolvedSandbox, type SandboxContext } from "../sandbox/sandbox.ts";
 import { SESSION_HOME_DIR, makeSessionHome } from "../sandbox/session-home.ts";
-import { runProcessesGone } from "../session/run-processes.ts";
+import { runProcesses, withMountIn, type RunProcess } from "../session/run-processes.ts";
 import { readRecord } from "../runs/run-record.ts";
 import { removeTreeAsync } from "../workspace/workspace.ts";
 import { agentSandboxProblem, findProgram, type OtherAgent } from "./agent-check.ts";
@@ -50,7 +50,7 @@ const HOSTS: Readonly<Record<OtherAgent, AgentHost>> = {
     allow: ["GET /v1/settings", "GET /v1/models", "GET /v1/bundle/archive", "GET /v1/feedback/config", "POST /v1/responses"],
     // What version 1.0.122 sends.
     headers: {
-      pass: ["accept", "content-type", "user-agent", "traceparent", ...["agent-id", "client-identifier", "client-mode", "client-version", "conv-group-id", "conv-id", "doom-loop-check", "exact-repetition-check", "model-override", "req-id", "session-id", "turn-idx"].map((name) => `x-grok-${name}`)],
+      pass: ["accept", "content-type", "content-encoding", "user-agent", "traceparent", ...["agent-id", "client-identifier", "client-mode", "client-version", "conv-group-id", "conv-id", "doom-loop-check", "exact-repetition-check", "model-override", "req-id", "session-id", "turn-idx"].map((name) => `x-grok-${name}`)],
       fixed: { "x-xai-token-auth": "xai-grok-cli", "x-authenticateresponse": "authenticate-response" },
       user: ["x-userid", "x-grok-user-id"],
     },
@@ -212,19 +212,18 @@ async function agentHome(sessionDir: string, conversations: string): Promise<str
 }
 
 // The settings folders that were not in the clones at the first start of an agent in this run. A session that writes can
-// make one, and none can change one that is there.
-function plantedSettings(runDir: string, agent: string, name: string, clones: readonly string[]): string[] {
+// make one, and none can change one that is there. hide: throws when it is a link, since to hide it would hide another
+// part of the change.
+function plantedSettings(runDir: string, agent: string, name: string, clones: readonly string[], hide: boolean): string[] {
   const file = join(ownFolder(runDir, AGENT_HOME_DIR, agent), ".first.json");
   const first: unknown = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
   const known = first === null ? clones.filter((clone) => existsSync(join(clone, name))) : Array.isArray(first) ? first : [];
   if (first === null) writeFileSync(file, JSON.stringify(known), { flag: "wx", mode: 0o600 });
   return clones.flatMap((clone) => {
     const path = join(clone, name);
-    if (known.includes(clone) || !isDir(path)) return [];
-    const target = real(path);
-    if (!within(runDir, target)) return [];
-    if (clones.some((one) => within(target, one))) throw new Error(`${name} of the clone is a link to a folder around it`);
-    return [target];
+    if (!hide || known.includes(clone)) return [];
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`an earlier session of this run made ${name} in the clone as a link. It can hold settings for the agent, and the runner cannot hide it from a session that only reads, so that session does not start`);
+    return plainDir(path) ? [path] : [];
   });
 }
 
@@ -294,7 +293,7 @@ function exitWithin(child: ChildProcessWithoutNullStreams, ms: number): Promise<
 // sessionDir: mounted in this sandbox only. Rejects when something is left.
 async function endSandbox(child: ChildProcessWithoutNullStreams, sessionDir: string, graceMs: number): Promise<void> {
   await endBwrap(child, graceMs);
-  const left = await runProcessesGone("none", sessionDir, END_MS);
+  const left = await sandboxGone(sessionDir);
   if (left?.length === 0) return;
   for (const { pid } of left ?? []) {
     try {
@@ -304,6 +303,17 @@ async function endSandbox(child: ChildProcessWithoutNullStreams, sessionDir: str
     }
   }
   throw new Error(left === null ? "the runner cannot see whether a process of the agent is left" : `${left.length} processes of the agent did not end: ${[...new Set(left.map(({ name }) => name))].slice(0, 5).join(", ")}`);
+}
+
+// Any sandbox that is just being set up counts for runProcesses, also one of another run.
+async function sandboxGone(sessionDir: string): Promise<RunProcess[] | null> {
+  const until = performance.now() + END_MS;
+  for (;;) {
+    const found = runProcesses("none", sessionDir);
+    const left = found && withMountIn(found, sessionDir);
+    if (left === null || left.length === 0 || performance.now() >= until) return left;
+    await sleep(50);
+  }
 }
 
 async function endBwrap(child: ChildProcessWithoutNullStreams, graceMs: number): Promise<void> {
@@ -375,14 +385,13 @@ export function createAgentLauncher(options: AgentLauncherOptions): LaunchAgent 
     };
     try {
       const clones = [...new Set([cwd, ...(start.git_clones ?? []), ...(start.workspace ? (start.workspace.clones ?? [start.workspace.root]) : [])].map(real))];
-      const planted = plantedSettings(runDir, agent, host.settings, clones);
-      const hide = start.workspace === undefined ? planted : [];
-      if (hide.length > 0) options.log?.(`a session that only reads does not see ${host.settings} of the clone, which an earlier session of the run made`);
+      const hide = plantedSettings(runDir, agent, host.settings, clones, start.workspace === undefined);
+      const notes = hide.map((path) => `The folder ${relative(runDir, path)} is not visible here: an earlier session of this run made it, and it can hold settings for ${title}. It is a part of the change that this session did not see.`);
       const sessionDir = ownFolder(runDir, AGENT_HOME_DIR, agent, name);
       const agentDir = await agentHome(sessionDir, host.conversations);
       const cacheDir = start.shell_home?.dir ?? (start.workspace ? await agentCaches(sessionDir, runDir, real(context.home), gates) : null);
       const modelSocket = socket("agent-key");
-      model = await startModelProxy({ socket: modelSocket, token, host: host.host, allow: host.allow, headers: host.headers, model: host.model, probe: host.probe, login: logins[agent], ...(options.log ? { log: options.log } : {}), ...(options.plain_target ? { plain_target: options.plain_target } : {}) });
+      model = await startModelProxy({ socket: modelSocket, token, host: host.host, allow: host.allow, headers: host.headers, model: host.model, probe: host.probe, login: logins[agent], ...(start.limits.max_cost_usd === undefined ? {} : { max_cost_usd: start.limits.max_cost_usd }), ...(options.log ? { log: options.log } : {}), ...(options.plain_target ? { plain_target: options.plain_target } : {}) });
       // A proxy of its own, without the exceptions of BRT_SANDBOX_GATE_ALLOW: those are for the gates.
       if (gate_network && repoNetwork(runDir)) net = await startGateProxy(socket("agent-net"), options.public_net ?? {});
       const hiding = workerHiding(context, []);
@@ -421,6 +430,9 @@ export function createAgentLauncher(options: AgentLauncherOptions): LaunchAgent 
         stop: () => (stopping ??= endSandbox(child, sessionDir, options.grace_ms ?? GRACE_MS).finally(release)),
         login_problem: () => proxy.problem(),
         model_use: () => proxy.use(),
+        over_budget: () => proxy.over(),
+        end_turn: () => proxy.endTurn(),
+        ...(notes.length > 0 ? { notes } : {}),
       };
       child.once("exit", () => void session.stop().catch(() => undefined));
       return session;

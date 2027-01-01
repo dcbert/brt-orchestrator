@@ -41,12 +41,11 @@ describe("start_run with a typed task", () => {
     expect((await start({ ...typed, model: "opus" })).data.agent).toBe("claude");
   });
 
-  it("does not promise a limit that is checked only after a turn", async () => {
+  it("says the same of the cost limit for every agent", async () => {
     const { start, url, token } = await starter();
-    expect((await start({ ...typed, agent: "grok" })).data.cost_limit_note).toBe("The limit is checked after each turn of Grok Build, so the run can cost more than $2.");
-    expect((await start(typed)).data).not.toHaveProperty("cost_limit_note");
+    expect((await start({ ...typed, agent: "grok" })).data).toMatchObject({ agent: "grok", cost_limit_usd: 2 });
     const { tools } = (await rpc(url, token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).body.result;
-    expect(tools.find((t: { name: string }) => t.name === "start_run").description).toContain("Not exact for Grok Build");
+    expect(tools.find((t: { name: string }) => t.name === "start_run").description).not.toContain("Not exact");
   });
 
   it("refuses what does not fit, and then stores and counts nothing", async () => {

@@ -51,11 +51,7 @@ export function AgentField({ choice, chosen, onChange, onTypeTask, disabled }: {
             This run uses {AGENT_TITLES[agent]}: {ended(passed)} {typed}
           </FieldHint>
         )}
-        {other && (
-          <FieldHint>
-            {EXPERIMENTAL_AGENTS.includes(agent) && "Experimental. "}A cost limit is checked after each turn of {AGENT_TITLES[agent]}, so a turn can go above it.
-          </FieldHint>
-        )}
+        {EXPERIMENTAL_AGENTS.includes(agent) && <FieldHint>{AGENT_TITLES[agent]} is experimental.</FieldHint>}
         {other && waits !== null && <MarkedLine className="mt-1.5">{waits}</MarkedLine>}
         {off.map((reason) => (
           <FieldHint key={reason}>

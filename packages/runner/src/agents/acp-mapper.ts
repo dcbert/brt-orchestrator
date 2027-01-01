@@ -22,7 +22,7 @@ export interface AcpTurn {
   cut?: CutReason;
   // The driver refused a permission request in this turn.
   denied?: boolean;
-  // Set when the prompt was not sent because of max_cost_usd.
+  // Set when max_cost_usd kept the prompt from being sent, or stopped the turn.
   refused?: string;
   // What the login proxy says of the login of the worker.
   login_problem?: string;
@@ -59,20 +59,20 @@ const reportedUsage = (turn: AcpTurn): Fields => fields(fields(turn.result?._met
 /**
  * What the turn cost: the higher number of the agent and of the login proxy. null: neither gave one that can be true.
  * There is no price table to fall back on.
- * known: the number can be held against a limit. whole: nothing is known to be missing. Grok makes small calls next to a
- * turn whose usage the proxy does not see, so a turn that is not whole can still be known.
+ * known: nothing is missing in it, so it can be held against a limit.
  */
-export function turnCost(turn: AcpTurn): { usd: number | null; known: boolean; whole: boolean } {
+export function turnCost(turn: AcpTurn): { usd: number | null; known: boolean } {
   const ticks = reportedUsage(turn).costUsdTicks;
   const said = typeof ticks === "number" && ticks >= 0 && ticks <= MAX_TURN_USD * TICKS_PER_USD ? ticks / TICKS_PER_USD : null;
   const use = turn.model_use;
   const asked = (use?.requests ?? 0) > 0;
   const whole = use === undefined || use.counted >= use.requests;
   const usd = Math.max(said ?? 0, use?.cost_usd ?? 0);
-  if (usd > 0) return { usd, known: (said ?? 0) > 0 || whole, whole };
+  if (usd > 0) return { usd, known: whole };
+  if (use !== undefined && !asked) return { usd: 0, known: true };
   const worked = asked || turn.model_output === true;
   const free = !worked && (said === 0 || !turn.sent || (turn.error !== undefined && turn.model_calls === 0));
-  return { usd: free ? 0 : null, known: free, whole: free };
+  return { usd: free ? 0 : null, known: free };
 }
 
 function add(a: Usage, b: Usage): Usage {
@@ -249,8 +249,8 @@ export class AcpMapper implements EventMapper {
 
   private turnUsage(turn: AcpTurn): Usage {
     const reported = reportedUsage(turn);
-    const { usd, known, whole } = turnCost(turn);
-    const cost = { ...(usd === null ? {} : { cost_usd_estimate: usd }), ...(known && whole ? {} : { incomplete: true }) };
+    const { usd, known } = turnCost(turn);
+    const cost = { ...(usd === null ? {} : { cost_usd_estimate: usd }), ...(known ? {} : { incomplete: true }) };
     const input = count(reported.inputTokens);
     if (input === undefined) return { ...(this.calls ?? NO_USAGE), ...cost };
     const read = count(reported.cachedReadTokens) ?? 0;
@@ -267,8 +267,8 @@ export class AcpMapper implements EventMapper {
 
   private ending(turn: AcpTurn): { outcome: Extract<Event, { type: "turn.ended" }>["outcome"]; why?: string } {
     const title = agentTitle(this.agent);
-    if (turn.refused !== undefined) return { outcome: "budget_exceeded", why: turn.refused };
     if (turn.not_ended !== undefined) return { outcome: "error", why: turn.not_ended };
+    if (turn.refused !== undefined) return { outcome: "budget_exceeded", why: turn.refused };
     if (turn.error !== undefined) return { outcome: "error", why: `${title} reported an error: ${turn.error.message}` };
     const stop = turn.result?.stopReason;
     if (stop === "end_turn") return { outcome: "success" };

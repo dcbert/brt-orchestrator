@@ -363,7 +363,7 @@ describe("limits", () => {
     expect(usage).toMatchObject({ input_tokens: 5, incomplete: true });
     expect(usage).not.toHaveProperty("cost_usd_estimate");
     run.session.send(steps());
-    expect(await run.turn(2)).toMatchObject({ outcome: "budget_exceeded", summary: expect.stringContaining("did not say what an earlier turn cost") });
+    expect(await run.turn(2)).toMatchObject({ outcome: "budget_exceeded", summary: expect.stringContaining("did not say what an earlier answer cost") });
   });
 
   it.each([
@@ -384,7 +384,8 @@ describe("limits", () => {
     ["the number of the proxy when it is higher", { ticks: 1e9 }, { cost_usd: 0.4 }, { cost_usd_estimate: 0.4 }, true],
     ["the number of the agent when it is higher", { ticks: 1e9 }, { cost_usd: 0.01 }, { cost_usd_estimate: 0.1 }, true],
     ["the number of the proxy when the agent says none", { usage: false }, { cost_usd: 0.4 }, { cost_usd_estimate: 0.4 }, true],
-    ["the cost as known when only a small extra call was not seen", { ticks: 1e9 }, { requests: 2, cost_usd: 0.09 }, { cost_usd_estimate: 0.1, incomplete: true }, true],
+    ["no word of the agent for a call whose cost the proxy does not know", { ticks: 1 }, { requests: 30, counted: 0 }, { cost_usd_estimate: 1e-10, incomplete: true }, false],
+    ["a turn in which the host answered no request as free", { usage: false }, { requests: 0, counted: 0 }, { cost_usd_estimate: 0 }, true],
     ["no proxy number as the whole cost when a call was not seen and the agent says nothing", { usage: false }, { requests: 2, cost_usd: 0.01 }, { cost_usd_estimate: 0.01, incomplete: true }, false],
     ["a cost of zero with a request as unknown", { ticks: 0 }, {}, { incomplete: true }, false],
   ] as const)("takes %s", async (_name, end, use, usage, goesOn) => {
@@ -393,6 +394,37 @@ describe("limits", () => {
     expect({ cost_usd_estimate: got?.cost_usd_estimate, incomplete: got?.incomplete }).toEqual({ cost_usd_estimate: undefined, incomplete: undefined, ...usage });
     run.session.send(steps(["text", "more"]));
     expect((await run.turn(2)).outcome).toBe(goesOn ? "success" : "budget_exceeded");
+  });
+
+  it("ends a turn that the login proxy stopped as over the budget, and tells each launch what is left", async () => {
+    const limits: unknown[] = [];
+    const costs = [0.3, 0.25];
+    const launch: LaunchAgent = async (...args) => {
+      limits.push(args[1].limits.max_cost_usd);
+      const cost_usd = costs[limits.length - 1] ?? 0;
+      let ended = false;
+      return { ...(await fake.launch(...args)), end_turn: () => void (ended = true), over_budget: () => (limits.length === 2 && ended ? "spent" : null), model_use: () => ({ requests: 1, counted: 1, input_tokens: 5, output_tokens: 1, cost_usd }) };
+    };
+    const run = start(steps(["text", "one"]), { limits: { max_cost_usd: 0.5 } }, {}, launch);
+    expect((await run.turn(1)).outcome).toBe("success");
+    run.session.send(steps(["fail", { code: -32603, message: "Internal error" }]));
+    expect(await run.turn(2)).toMatchObject({ outcome: "budget_exceeded", summary: "the session has used $0.55 of its $0.50, so the runner stopped Grok Build before its next model call", usage: { cost_usd_estimate: 0.25 } });
+    expect(limits).toEqual([0.5, expect.closeTo(0.2, 9)]);
+  });
+
+  it("takes the cost that the login proxy learns after the end of a turn", async () => {
+    let counted = 0;
+    const launch: LaunchAgent = async (...args) => ({ ...(await fake.launch(...args)), model_use: () => ({ requests: 1, counted, input_tokens: 0, output_tokens: 0, cost_usd: counted * 0.1 }) });
+    const run = start(steps(["end", { usage: false }]), { limits: { max_cost_usd: 5 } }, {}, launch);
+    expect((await run.turn(1)).usage).toMatchObject({ incomplete: true });
+    counted = 1;
+    run.session.send(steps(["text", "more"]));
+    expect((await run.turn(2)).outcome).toBe("success");
+  });
+
+  it("says what the service answered when the message of an error does not", async () => {
+    const run = start(steps(["fail", { code: -32603, message: "Internal error", data: { message: "Failed to parse the request body as JSON", http_status: 400 } }]));
+    expect((await run.turn(1)).summary).toBe("Grok Build reported an error: Internal error: Failed to parse the request body as JSON (HTTP status 400)");
   });
 
   it("takes a cost of zero for a turn without work of the model", async () => {

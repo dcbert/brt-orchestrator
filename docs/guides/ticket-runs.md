@@ -82,7 +82,7 @@ A prompt run can be verify-only too (**Verify only** under **Options**): its ses
 
 A cost limit is for the whole run: the implement session, the reviews and the fix rounds together. Amounts are estimates of Claude Code, not a bill.
 
-This section is about runs with Claude. A [typed task](typed-task.md#start-the-run) with another agent has its limit checked after each turn, so a turn can go above it; its amounts are estimates of that agent.
+This section is about runs with Claude. A [typed task](typed-task.md#start-the-run) with another agent keeps its limit in the same way; its amounts come from the service of that agent, see [Coding agents](coding-agents.md#limits).
 
 - Claude Code reports the cost of a turn only when the turn ends, and a turn can take more than an hour. While a turn is open, the pages show the cost before it with "this turn not counted yet", or "cost not counted yet" when there is no cost before it. The limit works during the turn: Claude Code stops the turn when it reaches it.
 - Each session gets only what is left of the limit. When a review spent money, the next fix or request for changes goes to a new implement session with what is left. It goes on with the conversation of the earlier one, so the agent does not read everything again. Claude Code reads the conversation anew, which is part of the cost of that session.

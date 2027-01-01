@@ -1,7 +1,6 @@
 import { costLimitRefusal, costLimitValueError, LOW_COST_LIMIT_NOTE, runCost, stoppedByCostLimit, MAX_COST_LIMIT_USD, type Run } from "@brt/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useId, useState } from "react";
-import { otherAgent } from "../../agents/title.ts";
 import { updateCostLimit } from "../../api.ts";
 import { useFeedStore } from "../../feed/react.tsx";
 import { Hint } from "../shared/Hint.tsx";
@@ -46,7 +45,6 @@ export function CostLimitForm({ run, submitLabel, onDone, onCancel }: { run: Run
     },
   });
   const blocked = refusal ?? invalid;
-  const other = otherAgent(run);
 
   return (
     <form
@@ -86,7 +84,7 @@ export function CostLimitForm({ run, submitLabel, onDone, onCancel }: { run: Run
         )}
       </div>
       <p id={hintId} className="text-body text-muted">
-        {blocked ?? `Spent so far: $${spent.toFixed(2)} (estimate). A session gets only what is left, ${other === null ? "so the run passes the limit by at most its last model call" : `but the limit is checked after each turn of ${other}: a turn can go above it`}. The change is recorded in the history of the run.${value < 1 ? ` ${LOW_COST_LIMIT_NOTE}` : ""}`}
+        {blocked ?? `Spent so far: $${spent.toFixed(2)} (estimate). A session gets only what is left, so the run passes the limit by at most its last model call. The change is recorded in the history of the run.${value < 1 ? ` ${LOW_COST_LIMIT_NOTE}` : ""}`}
       </p>
       {mutation.error && (
         <MarkedLine kind="failed" role="alert">

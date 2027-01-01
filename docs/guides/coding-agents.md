@@ -9,7 +9,7 @@ BRT works with Claude, through Claude Code. A worker can also have a second agen
 | Runs | All | [Typed tasks](typed-task.md) only. No issues or tickets, prompt runs, workspace runs or schedules |
 | On a worker | Always | Only when you add it, see below |
 | Login | Claude Code login or API key | Your own account at xAI |
-| Cost limit | [Cost limit](../architecture/run-pipeline.md#cost-limit) | Checked after each turn, see [Limits](#limits) |
+| Cost limit | [Cost limit](../architecture/run-pipeline.md#cost-limit) | The same, see [Limits](#limits) |
 
 Your gates, the evaluation and the approval are the same for both.
 
@@ -76,6 +76,6 @@ A run with Grok Build starts only on a worker that has it and is logged in. With
 
 ## Limits
 
-- **The cost limit is checked after each turn.** Grok Build tells the cost when a turn ends, so one long turn can cost more than the limit. Watch the first runs. When it does not tell the cost of a turn, a run with a limit stops before the next message. **Raise and continue** goes on in a new session, and the old one counts with all the money it was given.
+- **The cost limit holds during a turn.** The runner adds up the cost that xAI tells with each answer, and stops the turn at the limit. As with Claude, the last model call can go above it. When xAI does not tell the cost of an answer, a run with a limit stops at the latest before the next message. **Raise and continue** goes on in a new session, and the old one counts with all the money it was given.
 - **Typed tasks only**, as in the table above.
 - **Your prompts and code go to xAI**, not to Anthropic: see [What goes out](../reference/security.md#what-goes-out).

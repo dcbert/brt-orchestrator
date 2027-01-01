@@ -48,7 +48,7 @@ describe("the login proxy", () => {
       token: TOKEN,
       host: "model.example",
       allow: ["GET /v1/models", "POST /v1/responses"],
-      headers: { pass: ["accept", "content-type", "x-model"], fixed: { "x-kind": "cli" }, user: ["x-userid"] },
+      headers: { pass: ["accept", "content-type", "content-encoding", "x-model"], fixed: { "x-kind": "cli" }, user: ["x-userid"] },
       model: { request: "POST /v1/responses", max: 100 },
       probe: "/v1/probe",
       login: { current: async () => good(), refused: async () => ({ problem: "log in again" }), ...login },
@@ -133,6 +133,88 @@ describe("the login proxy", () => {
     expect((await send("POST", "/v1/responses", {}, "x".repeat(8))).status).toBe(200);
   });
 
+  it("passes on how a body is compressed, and notes a header that it leaves out once and without its value", async () => {
+    await start();
+    for (const encoding of ["zstd", "gzip", "br", "deflate"]) await send("POST", "/v1/responses", { "content-encoding": encoding, "x-new": "the-value" }, Buffer.from([0x28, 0xb5, 0x2f, 0xfd]));
+    expect(seen.map((one) => one.headers["content-encoding"])).toEqual(["zstd", "gzip", "br", "deflate"]);
+    expect(logs).toEqual(["the login proxy left out the header x-new, which it does not know"]);
+    await send("POST", "/v1/responses", { "content-encoding": "other" }, "x");
+    expect(seen.at(-1)?.headers).not.toHaveProperty("content-encoding");
+    expect(logs.at(-1)).toContain("content-encoding");
+  });
+
+  const answerOf = (usd: number | null) => `data: ${JSON.stringify({ type: "response.completed", response: { usage: { input_tokens: 1, output_tokens: 1, ...(usd === null ? {} : { cost_in_usd_ticks: usd * 1e10 }) } } })}\n\n`;
+
+  it("asks the model no more once its answers cost the limit, and says so", async () => {
+    await start({ max_cost_usd: 0.5 });
+    onRequest = (_req, res) => void res.end(answerOf(0.3));
+    const all = [];
+    for (let i = 0; i < 4; i += 1) all.push((await send("POST", "/v1/responses", {}, "x")).status);
+    expect(all).toEqual([200, 200, 400, 400]);
+    expect(proxy.over()).toBe("spent");
+    expect(proxy.use()).toMatchObject({ requests: 2, counted: 2, cost_usd: 0.6 });
+    expect((await send("GET", "/v1/models")).status).toBe(200);
+  });
+
+  it("keeps the limit when answers do not tell their cost", async () => {
+    await start({ max_cost_usd: 1 });
+    onRequest = (_req, res) => void res.end(answerOf(null));
+    for (let i = 0; i < 4; i += 1) expect((await send("POST", "/v1/responses", {}, "x")).status).toBe(200);
+    expect((await send("POST", "/v1/responses", {}, "x")).status).toBe(400);
+    expect(proxy.over()).toBe("unknown");
+    await proxy.close();
+    await start({ max_cost_usd: 1 });
+    onRequest = (_req, res) => void res.end(answerOf(seen.at(-1)?.body === "dear" ? 0.6 : null));
+    await send("POST", "/v1/responses", {}, "dear");
+    await send("POST", "/v1/responses", {}, "x");
+    expect((await send("POST", "/v1/responses", {}, "x")).status).toBe(400);
+    expect(proxy.over()).toBe("spent");
+  });
+
+  it("counts no request that the host refused, and one that broke off", async () => {
+    await start();
+    for (const status of [503, 400, 302]) {
+      onRequest = (_req, res) => void res.writeHead(status).end("no");
+      await send("POST", "/v1/responses", {}, "x");
+    }
+    expect(proxy.use()).toMatchObject({ requests: 0, counted: 0 });
+    onRequest = (req, res) => {
+      res.writeHead(200).write("data: ");
+      setTimeout(() => req.socket.destroy(), 20);
+    };
+    request({ socketPath: socket, method: "POST", path: "/v1/responses", headers: { authorization: `Bearer ${TOKEN}` } }, (res) => res.on("error", () => undefined).resume()).on("error", () => undefined).end("x");
+    await expect.poll(() => seen.length).toBe(4);
+    await expect.poll(() => proxy.use()).toMatchObject({ requests: 1, counted: 0 });
+  });
+
+  it("reads an answer of the model to its end when the client is gone, also after the end of the turn", async () => {
+    await start({ max_open: 1 });
+    let finish = () => {};
+    onRequest = (_req, res) => {
+      res.writeHead(200).write("data: {}\n\n");
+      finish = () => res.end(answerOf(0.2));
+    };
+    const left = request({ socketPath: socket, method: "POST", path: "/v1/responses", headers: { authorization: `Bearer ${TOKEN}` } }, (res) => res.destroy());
+    left.on("error", () => undefined).end("x");
+    await expect.poll(() => seen.length).toBe(1);
+    await expect.poll(() => left.closed).toBe(true);
+    expect((await send("GET", "/v1/models")).status).toBe(503);
+    proxy.endTurn();
+    const closed = proxy.close();
+    setTimeout(() => finish(), 100);
+    await closed;
+    expect(proxy.use()).toMatchObject({ requests: 1, counted: 1, cost_usd: 0.2 });
+  });
+
+  it("asks the model nothing after the end of the turn", async () => {
+    await start();
+    proxy.endTurn();
+    expect((await send("POST", "/v1/responses", {}, "x")).status).toBe(400);
+    expect(proxy.use().requests).toBe(0);
+    expect(proxy.over()).toBeNull();
+    expect((await send("GET", "/v1/models")).status).toBe(200);
+  });
+
   it("passes on only so many requests to the model", async () => {
     await start({ model: { request: "POST /v1/responses", max: 2 } });
     const all = [];
@@ -154,11 +236,11 @@ describe("the login proxy", () => {
     };
     expect((await send("POST", "/v1/responses", {}, "x")).text).toBe(stream);
     expect(proxy.use()).toEqual({ requests: 1, counted: 1, input_tokens: 100, output_tokens: 7, cost_usd: 0.5 });
-    onRequest = (_req, res) => void res.end(JSON.stringify({ object: "response", usage: { input_tokens: 1, output_tokens: 1 } }));
+    onRequest = (_req, res) => void res.end(JSON.stringify({ object: "response", usage: { input_tokens: 1, output_tokens: 1, cost_in_usd_ticks: 1e9 } }));
     await send("POST", "/v1/responses", {}, "x");
     onRequest = (_req, res) => void res.end('data: {"type":"response.completed","usage"');
     await send("POST", "/v1/responses", {}, "x");
-    expect(proxy.use()).toEqual({ requests: 3, counted: 2, input_tokens: 101, output_tokens: 8, cost_usd: 0.5 });
+    expect(proxy.use()).toEqual({ requests: 3, counted: 2, input_tokens: 101, output_tokens: 8, cost_usd: 0.6 });
   });
 
   it("does not take a 401 for the end of the login when the host accepts the login in a request of its own", async () => {
@@ -186,14 +268,14 @@ describe("the login proxy", () => {
     expect(proxy.problem()).toBeNull();
   });
 
-  it("passes a stream on as it comes, and ends the request upstream when the client goes away", async () => {
+  it("passes a stream on as it comes, and ends a request that costs nothing when the client goes away", async () => {
     await start();
     let gone = false;
     onRequest = (_req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" }).write("data: 1\n\n");
       res.once("close", () => (gone = true));
     };
-    const answer = await new Promise<IncomingMessage>((resolve) => request({ socketPath: socket, method: "POST", path: "/v1/responses", headers: { authorization: `Bearer ${TOKEN}` } }, resolve).end("x"));
+    const answer = await new Promise<IncomingMessage>((resolve) => request({ socketPath: socket, method: "GET", path: "/v1/models", headers: { authorization: `Bearer ${TOKEN}` } }, resolve).end());
     expect(String(await new Promise((resolve) => answer.once("data", resolve)))).toBe("data: 1\n\n");
     answer.destroy();
     await expect.poll(() => gone).toBe(true);

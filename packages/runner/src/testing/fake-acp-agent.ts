@@ -22,7 +22,7 @@ export type Step =
   | ["hang"]
   | ["burst", { lines: number; line: string }]
   | ["end", { stop?: string; ticks?: number; usage?: false; totals?: Record<string, number> }]
-  | ["fail", { code: number; message: string }];
+  | ["fail", { code: number; message: string; data?: unknown }];
 
 const [dir = ".", , model] = process.argv.slice(2);
 const mode = JSON.parse(process.env.FAKE_ACP ?? "{}") as { silent?: string; refuse?: string; protocol?: number; model?: string; models?: string[]; no_resume?: boolean; stderr?: string; exit?: number };

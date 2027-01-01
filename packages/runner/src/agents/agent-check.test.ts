@@ -141,6 +141,18 @@ describe("the coding agents of a worker", () => {
       expect(calls()).toHaveLength(1);
     });
 
+    it("renews a refused key again when the first try did not work", async () => {
+      login(2 * HOUR);
+      let now = Date.now();
+      const logins = source(program(`echo x >> ${join(root, "calls")}; exit 3`), { now: () => now });
+      await logins.refused(KEY);
+      await logins.refused(KEY);
+      expect(calls()).toHaveLength(1);
+      now += 61_000;
+      await logins.refused(KEY);
+      expect(calls()).toHaveLength(2);
+    });
+
     it("asks the person to log in when the program cannot renew it, and does not try again at each request", async () => {
       const logs: string[] = [];
       login(-HOUR);

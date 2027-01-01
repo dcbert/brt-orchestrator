@@ -118,16 +118,17 @@ export const GROK_QUIET_ENV = {
 export function createGrokLogin(options: GrokLoginOptions): AgentLogin {
   const file = join(options.home, GROK_LOGIN_FILE);
   const now = options.now ?? Date.now;
-  let running: Promise<void> | null = null;
+  let running: Promise<boolean> | null = null;
   let lastTry = -Infinity;
-  // Digests of the keys that the host refused and that led to a renewal: one try each.
+  // Digests of the keys that the host refused and that the program did not want to renew. A try that failed is not one.
   const tried = new Set<string>();
 
   // `grok models` lists the models. Before it asks for them it renews a login that is close to its end, as every command
   // of the program does, and it calls no model.
-  async function renewOnce(beforeS: number): Promise<void> {
+  // false: the program did not run to its good end.
+  async function renewOnce(beforeS: number): Promise<boolean> {
     const program = options.program?.() ?? null;
-    if (program === null) return;
+    if (program === null) return false;
     mkdirSync(options.state_dir, { recursive: true, mode: 0o700 });
     // Empty, so that the program finds no configuration of a project.
     const cwd = mkdtempSync(join(options.state_dir, "agent-login-"));
@@ -152,6 +153,7 @@ export function createGrokLogin(options: GrokLoginOptions): AgentLogin {
         child.once("exit", (code) => done(timedOut ? "it took too long" : code === 0 ? null : `it ended with ${code ?? "a signal"}`));
       });
       if (how !== null) options.log?.(`\`grok models\`, which renews the login of Grok Build, did not work: ${how}`);
+      return how === null;
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -159,12 +161,12 @@ export function createGrokLogin(options: GrokLoginOptions): AgentLogin {
 
   const mayRenew = () => now() - lastTry >= (options.retry_ms ?? RETRY_MS);
 
-  function renew(beforeS: number): Promise<void> {
+  function renew(beforeS: number): Promise<boolean> {
     if (running !== null) return running;
-    if (!mayRenew()) return Promise.resolve();
+    if (!mayRenew()) return Promise.resolve(false);
     lastTry = now();
     running = renewOnce(beforeS)
-      .catch(() => undefined)
+      .catch(() => false)
       .finally(() => (running = null));
     return running;
   }
@@ -187,11 +189,11 @@ export function createGrokLogin(options: GrokLoginOptions): AgentLogin {
       let login = readGrokLogin(file);
       const id = createHash("sha256").update(key).digest("hex");
       if (login?.key === key && (running !== null || (mayRenew() && !tried.has(id)))) {
-        tried.add(id);
         // The program renews a refused login only when it counts as close to its end: a little more than it has left. With
         // far more than that, the program renews the new one again before each of its requests.
-        await renew(Math.max(PROGRAM_RENEWS_BEFORE_S, Math.ceil(((login.expires_at ?? now()) - now()) / 1000) + 60));
+        const worked = await renew(Math.max(PROGRAM_RENEWS_BEFORE_S, Math.ceil(((login.expires_at ?? now()) - now()) / 1000) + 60));
         login = readGrokLogin(file);
+        if (worked && login?.key === key) tried.add(id);
       }
       return login === null || login.key === key ? { problem: grokLoginProblem(options.env) } : answer(login);
     },

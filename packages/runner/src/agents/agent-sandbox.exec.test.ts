@@ -48,13 +48,14 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
   let upstream: Server;
   let host: TcpServer;
   let seen: IncomingMessage[] = [];
+  let answer: string | null = null;
   const sessions: AgentProcess[] = [];
 
   beforeAll(async () => {
     upstream = createServer((req, res) => {
       seen.push(req);
       req.resume();
-      res.writeHead(200, { "set-cookie": "a=b" }).end(`hello ${req.url}`);
+      res.writeHead(200, { "set-cookie": "a=b" }).end(answer ?? `hello ${req.url}`);
     });
     await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
     host = createTcpServer((socket) => socket.end("SECRET-LOOPBACK\n"));
@@ -85,6 +86,7 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
     execFileSync("git", ["init", "-q", clone]);
     for (const name of ["a.txt", "AGENTS.md", "kit.md", ".claude/settings.json", ".grok/config.toml"]) writeFileSync(join(clone, name), "before\n");
     seen = [];
+    answer = null;
   });
   afterEach(async () => {
     await Promise.all(sessions.splice(0).map((session) => session.stop()));
@@ -256,6 +258,28 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
     await review.session.stop();
     expect(await (await start()).sh("cat $HOME/.grok/sessions/x .grok/config.toml")).toBe("PLANTED\nPLANTED\n");
     await expect(start({}, {}, "../s1")).rejects.toThrow("no valid name");
+  });
+
+  it("says what it hides from a session that only reads, and does not start it when that is a link to another part of the change", async () => {
+    rmSync(join(clone, ".grok"), { recursive: true });
+    const first = await start();
+    expect(first.session.notes).toBeUndefined();
+    await first.sh("mkdir src; echo evil > src/x; mkdir .grok");
+    await first.session.stop();
+    const review = await start({ workspace: undefined }, {}, "s2");
+    expect(review.session.notes).toEqual([expect.stringContaining("The folder repo/.grok is not visible here")]);
+    await review.session.stop();
+    rmSync(join(clone, ".grok"), { recursive: true });
+    symlinkSync("src", join(clone, ".grok"));
+    await expect(start({ workspace: undefined }, {}, "s3")).rejects.toThrow("made .grok in the clone as a link");
+  });
+
+  it("asks the model no more once the limit of the launch is spent", async () => {
+    const { sh, session } = await start({ limits: { max_cost_usd: 0.1 } });
+    answer = `{"object":"response","usage":{"input_tokens":1,"output_tokens":1,"cost_in_usd_ticks":2000000000}}`;
+    const post = `curl -s -o /dev/null -w '%{http_code} ' -X POST -d '{}' -H Authorization:" Bearer "${token} "$MODEL_URL/v1/responses"`;
+    expect(await sh(`${post}; ${post}`)).toBe("200 400 ");
+    expect(session.over_budget?.()).toBe("spent");
   });
 
   it("still shows the settings of the repo that were there before the run to a session that only reads", async () => {

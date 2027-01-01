@@ -101,7 +101,7 @@ BRT cannot check each tool call of an agent other than Claude. So the whole agen
 
 | Part | What the agent gets |
 |---|---|
-| Files | The clone to write, except `.git`, `.claude`, `.grok`, `.mcp.json`, `AGENTS.md`, `CLAUDE.md` and the other guarded files. In a session that only reads, the whole clone is read-only, and it does not see a `.grok` folder of the clone or files in `$BRT_OUT` that an earlier session of the run made. Hidden: all that the gate sandbox hides |
+| Files | The clone to write, except `.git`, `.claude`, `.grok`, `.mcp.json`, `AGENTS.md`, `CLAUDE.md` and the other guarded files. In a session that only reads, the whole clone is read-only, and it does not see a `.grok` folder of the clone or files in `$BRT_OUT` that an earlier session of the run made. The run says when such a `.grok` is hidden; when it is a link, the session does not start. Hidden: all that the gate sandbox hides |
 | Home folder | One of its own for each session, in the run folder (`.agent-home`). Between two turns only the conversation stays; settings, hooks and programs that a command put there are removed. No gate and no other session can read it. Tool folders are links that can only be read. A session that writes gets a copy of the caches of the setup, made once, as a session of Claude does |
 | Environment | A short list. No token, no key and no login |
 | Network | The model of the agent, through the login proxy. When the gates of the run have the network, also public addresses through a gate proxy of its own. The exceptions in `BRT_SANDBOX_GATE_ALLOW` do not count for an agent |
@@ -115,11 +115,11 @@ The agent never has the login of the worker. Its home folder holds a made-up log
 
 - It accepts only the token of this start, and only the few methods and paths that the agent needs to reach its model. For Grok Build these are on `cli-chat-proxy.grok.com`. Everything else is refused and named in the log once.
 - It connects to one fixed host over HTTPS. It follows no redirect, and refuses `CONNECT` and upgrades.
-- It passes on a fixed list of request headers, and sets those of the login itself. It removes cookies and each answer header that holds the key. It never writes the key to a log or a file.
+- It passes on a fixed list of request headers, and sets those of the login itself. A header that it leaves out is named in the log once. It removes cookies and each answer header that holds the key. It never writes the key to a log or a file.
 - A request can have 32 MB. 16 requests can be open at once, with 64 MB together.
-- One turn gets 500 requests to the model. The proxy counts them, and the usage that the answers tell, whatever the agent says.
+- One turn gets 500 requests to the model. The proxy counts them, and the usage that the answers tell, whatever the agent says. At the cost limit, and after the end of the turn, it refuses more of them, see [Cost and limits](coding-agents.md#cost-and-limits).
 
-**Renewal.** The runner reads `~/.grok/auth.json` at each request and never writes it. When less than 10 minutes are left, or xAI refuses the key, it lets Grok Build renew its own login: it runs `grok models` outside the sandbox, in an empty folder, one at a time and for at most 60 seconds. This asks no model. After a 401 the proxy first asks xAI with a request of its own. Only when that one is refused too, it renews the login, once for each key. When it does not help, the run says that a person has to log in again.
+**Renewal.** The runner reads `~/.grok/auth.json` at each request and never writes it. When less than 10 minutes are left, or xAI refuses the key, it lets Grok Build renew its own login: it runs `grok models` outside the sandbox, in an empty folder, one at a time and for at most 60 seconds. This asks no model. After a 401 the proxy first asks xAI with a request of its own. Only when that one is refused too, it renews the login. A renewal that failed can be tried again after a minute; one that worked and left the same key is not. When it does not help, the run says that a person has to log in again.
 
 **What this does not stop:** an agent can use the model as long as it runs, and that costs money. It can send what it can read to its model and, with the network, to a public address.
 
