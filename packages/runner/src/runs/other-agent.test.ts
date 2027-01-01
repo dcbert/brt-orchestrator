@@ -1,11 +1,12 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { AGENT_NOT_READY, type Command, type MachineAgent } from "@brt/protocol";
 import { AcpMapper } from "../agents/acp-mapper.ts";
 import { fakeLaunch, steps } from "../testing/acp-test-support.ts";
-import { must, waitFor } from "../testing/test-support.ts";
-import { clonePath, hub, makeRunner, ofType, restartRunner, root, stateDir, stopRunner, ticketStart, useTicketFixture } from "../testing/ticket-test-support.ts";
+import { gitT, must, waitFor } from "../testing/test-support.ts";
+import { clonePath, hub, logs, makeRunner, ofType, repo, restartRunner, root, stateDir, stopRunner, ticketStart, useTicketFixture } from "../testing/ticket-test-support.ts";
+import { Spool } from "../hub/spool.ts";
 import type { RunnerOptions } from "./runner.ts";
 
 const READY: MachineAgent = { name: "grok", version: "9.9", ready: true };
@@ -117,13 +118,70 @@ describe("a run with another agent", () => {
     expect(ofType("r1", "session.ended")[0]).toMatchObject({ outcome: "error", reason: expect.stringContaining("Grok Build ended unexpectedly (exit code 4)") });
   });
 
-  it("starts no review after the agent made an AGENTS.md in the clone", async () => {
+  it.each(["AGENTS.md", "Agents.md", "AGENT.md"])("starts no review after the agent made an %s in the clone", async (name) => {
     makeRunner(undefined, null, agents().options);
     await hub.command("c1", typed());
-    await hub.command("c2", session({ prompt: steps(["write", join(clonePath("r1"), "AGENTS.md")]) }));
+    await hub.command("c2", session({ prompt: steps(["write", join(clonePath("r1"), name)]) }));
     await waitFor(() => ofType("r1", "session.ended").length === 1);
     expect(ofType("r1", "turn.ended")).toHaveLength(0);
-    expect(await hub.command("c3", session({ stage: "review", read_only: true }))).toMatchObject({ ok: false, error: expect.stringContaining("AGENTS.md") });
+    expect(await hub.command("c3", session({ stage: "review", read_only: true }))).toMatchObject({ ok: false, error: expect.stringContaining(name) });
+  });
+
+  it("leaves the instruction files alone that were there at the start, and keeps them read-only", async () => {
+    writeFileSync(join(repo.source, "AGENT.md"), "rules\n");
+    gitT(repo.source, "add", "-A");
+    gitT(repo.source, "commit", "-q", "-m", "rules");
+    gitT(repo.source, "push", "-q", "origin", "HEAD:main");
+    const { fake, options } = agents();
+    makeRunner(undefined, null, options);
+    await hub.command("c1", typed());
+    await hub.command("c2", session({ prompt: steps(["write", join(clonePath("r1"), ".cursorrules")], ["tool", { id: "t1" }]) }));
+    await ended(1);
+    expect(fake.launched[0]?.options.deny_write).toEqual([join(clonePath("r1"), "AGENT.md")]);
+    expect(await hub.command("c3", session({ stage: "review", read_only: true }))).toMatchObject({ ok: true });
+  });
+
+  it("lets everything else go on while an agent sends many events at once", async () => {
+    makeRunner(undefined, null, agents().options);
+    await hub.command("c1", typed());
+    // How many events are written before something else has its turn, with a disk that needs 4 ms for each.
+    let most = 0;
+    let written = 0;
+    const real = Spool.prototype.append;
+    const append = vi.spyOn(Spool.prototype, "append").mockImplementation(function (this: Spool, ...args) {
+      for (const until = performance.now() + 4; performance.now() < until; );
+      most = Math.max(most, ++written);
+      return real.apply(this, args);
+    });
+    const beat = setInterval(() => (written = 0), 1);
+    const line = JSON.stringify({ method: "session/update", params: { sessionId: "fake-session-1", update: { sessionUpdate: "tool_call", toolCallId: "t#", kind: "read", status: "completed" } } });
+    const open = line.replace('"completed"', '"in_progress"').replace("t#", "o#");
+    await hub.command("c2", session({ prompt: steps(["burst", { lines: 200, line }], ["burst", { lines: 100, line: open }]) }));
+    await ended(1);
+    clearInterval(beat);
+    append.mockRestore();
+    expect(ofType("r1", "tool.finished")).toHaveLength(300);
+    expect(ofType("r1", "turn.ended")[0]).toMatchObject({ outcome: "success" });
+    expect(most).toBeLessThan(20);
+  });
+
+  it("logs a note of the sandbox", async () => {
+    const { fake, options } = agents();
+    makeRunner(undefined, null, { agents: { ...options.agents, launch: async (...args) => ({ ...(await fake.launch(...args)), notes: ["a .grok folder is hidden"] }) } });
+    await hub.command("c1", typed());
+    await hub.command("c2", session());
+    await ended(1);
+    expect(logs("r1")).toContain("a .grok folder is hidden");
+  });
+
+  it("ends the runner in a short time while an agent still starts", async () => {
+    const { options } = agents();
+    const { runner } = makeRunner(undefined, null, { shutdown_session_ms: 50, agents: { ...options.agents, launch: () => new Promise(() => undefined) } });
+    await hub.command("c1", typed());
+    await hub.command("c2", session());
+    const began = performance.now();
+    await stopRunner(runner);
+    expect(performance.now() - began).toBeLessThan(5_000);
   });
 
   it("refuses a session with the id of an earlier one of the run, and stops its agent", async () => {

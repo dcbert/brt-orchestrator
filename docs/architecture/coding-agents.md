@@ -41,7 +41,13 @@ sequenceDiagram
 - **Going on with an earlier session** keeps the conversation of the agent. See the ids below. When the conversation cannot be opened, a new one starts with the full instruction, and the run gets a warning in its log.
 - **Ids.** The id of a session in BRT is the agent's id of the conversation, `~` and a random name. A session that goes on with an earlier one gets one more `~` and mark. The random name is also the name of the home folder that holds the conversation: every session has its own, and only a session that goes on with the conversation gets it again. So an agent cannot take the id or the notes of another session. The runner refuses an id that the run already has.
 - **The model** is given when the program starts, and the runner compares it with what the agent says. A model that the agent does not have ends the session with the list of its models.
-- **Time limits:** 60 seconds for the start and for each call of the handshake, 20 seconds for the end of the process. When a process is left and has to be killed, the turn ends as an error. A stop during the start waits until the program that is starting is ended too. A turn has only the time limit of the session.
+- **Time limits:** 60 seconds for the start and for each call of the handshake, 20 seconds for the end of the process. When a process is left and has to be killed, the turn ends as an error. A stop during the start waits up to 20 seconds until the program that is starting is ended too. When the runner itself ends, it waits at most 10 seconds for these sessions. A turn has only the time limit of the session.
+
+## Instruction files
+
+Grok loads more instruction files from the top folder of the clone than Claude Code: also `Agents.md`, `Claude.md`, `AGENT.md`, `.grok/rules` and `.claude/rules`. A build that makes or changes one of them could steer its own review. So the runner treats them like `AGENTS.md` in a run with Grok: those of the repo are read-only, and a new one ends the run. The rules of Cursor (`.cursor`, `.cursorrules`) are switched off. Files in other folders are not loaded at the start.
+
+When the sandbox hides something from a session, the log of the run says it, and the agent is asked to say it in its answer.
 
 ## What the runner does not trust
 
@@ -50,11 +56,13 @@ Every message of the agent can be made by a hostile command in its sandbox. An e
 | Limit | Value |
 |---|---|
 | One line | 16 MiB |
-| All output of one turn | 512 MiB |
-| Updates in one turn, without the pieces of text | 100,000 |
+| All output of one turn | 2 GiB |
+| Updates in one turn that become events. Pieces of text and the progress of a tool call do not count | 20,000 |
 | Open tool calls | 1,000 |
 | Answers that the agent does not read | 4 MiB |
 | Id of a request | A number, or 200 characters |
+
+The runner writes each event to the disk before it goes on. So it reads no more from an agent whose last messages are not written yet, and other runs get their turn in between.
 
 A message of the agent is cut at 100,000 characters, the limit of an event. A number of tokens that is not possible counts as not reported.
 
@@ -91,7 +99,8 @@ The whole agent runs in a sandbox and never sees the login of the worker; see [S
 1. Add its name and title to `packages/protocol/src/runs/agents.ts`. `agentRefusal` there decides which runs it can do.
 2. Add its profile to `profiles.ts`. The type check fails until it is there. Turn off what runs out of sight: updates, shared processes, subagents, its own memory, questions to a person.
 3. Give the sandbox its program and its login.
-4. Record a real session: a tool call, an interrupt, and a resumed conversation. Remove accounts and ids, and add it to the fixtures of the test kit.
-5. Check the parts that ACP does not fix: where the cost is, whether cached tokens count as input, and what the agent does after a refused permission.
+4. Name the instruction files that it loads by itself in `instructions` of the profile, and switch off those that it need not read.
+5. Record a real session: a tool call, an interrupt, and a resumed conversation. Remove accounts and ids, and add it to the fixtures of the test kit.
+6. Check the parts that ACP does not fix: where the cost is, whether cached tokens count as input, and what the agent does after a refused permission.
 
 The tests use a small program in the place of the agent (`packages/runner/src/testing/fake-acp-agent.ts`), so they need no model and cost nothing.

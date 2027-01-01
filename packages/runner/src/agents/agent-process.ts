@@ -15,6 +15,8 @@ export interface AgentProfile {
   auth_method?: string;
   // The agent says the cost of each turn, so a cost of zero for a turn with work of the model is not believed.
   reports_cost?: true;
+  // Instruction files and folders that it loads from the root of the clone, besides those that are guarded for every agent.
+  instructions?: readonly string[];
 }
 
 export interface AgentProcess {
@@ -34,8 +36,8 @@ export interface AgentProcess {
   // The turn has ended: no request to the model is passed on any more.
   end_turn?(): void;
   // What the login proxy saw since this launch, whatever the agent says. It counts what every command in the sandbox
-  // asked too. It stays readable after stop(), and can
-  // still grow for two minutes: the proxy reads an answer to its end also when the agent is gone.
+  // asked too. It stays readable after stop(), and can still grow
+  // for two minutes: the proxy reads an answer to its end also when the agent is gone.
   model_use?(): ModelUse;
 }
 

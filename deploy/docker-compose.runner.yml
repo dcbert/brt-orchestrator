@@ -21,6 +21,8 @@ services:
         BRT_AGENTS: ${BRT_AGENTS:-claude}
     image: brt-runner:local
     restart: unless-stopped
+    # The runner stops its sessions and saves their state first. Docker gives 10 seconds without this.
+    stop_grace_period: 30s
     # No added capabilities. See docs/guides/runner-image.md.
     security_opt:
       - seccomp:runner.seccomp.json

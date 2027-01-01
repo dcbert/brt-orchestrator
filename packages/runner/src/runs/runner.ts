@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { agentProblem, agentRefusal, AGENT_NOT_READY, AT_CAPACITY, DEFAULT_AGENT, COMMAND_SEEN, MEMORY, Id, SHUTTING_DOWN, SpoolState, BASE_NOT_FETCHED, BASE_MERGE_AT_WORK, forgeProjectOf, REMOTE_BRANCH_FOUND, runBranchProblem, PROTOCOL_VERSION, formatLogLine, type LogLevel as ProtocolLogLevel, PREFLIGHT_RUN_ERRORS, TYPED_PUSH_REFUSAL, isLocalProject, REPO_ALIAS_PATTERN, runExistsError, workHoldsSlot, type AgentName, type AgentRun, type Command, type Event, type MachineAgent, type Preflight, type RepoSandbox, type RunKind, type RunnerFrame, type ServerFrame, type Stage, type RepoRemote } from "@brt/protocol";
 import { RESUME_FAILED, type SessionDriver, type StartSessionOptions } from "@brt/testkit";
 import { createAcpDriver } from "../agents/acp-driver.ts";
+import { ACP_NOTE } from "../agents/acp-driver.ts";
 import { AcpMapper } from "../agents/acp-mapper.ts";
 import type { LaunchAgent } from "../agents/agent-process.ts";
-import { AGENT_PROFILES, agentSandboxNote, agentTitle } from "../agents/profiles.ts";
+import { AGENT_PROFILES, agentSandboxNote, agentTitle, instructionPaths } from "../agents/profiles.ts";
 import { createForge, createTracker, trackerRefusal, type ForgeOptions, type Tracker } from "../forge/adapters.ts";
 import { DEFAULT_PREFLIGHT_INTERVAL_MS, type RunnerConfig } from "../config.ts";
 import { batchEvents } from "../hub/event-guard.ts";
@@ -53,6 +54,10 @@ import { sessionCleanup } from "./session-cleanup.ts";
 export const RUNNER_VERSION = "0.1.0";
 export const RETENTION_SWEEP_MS = 60 * 60_000;
 const SHUTDOWN_WAIT_MS = 5_000;
+// For a session of another agent, when the runner ends. Its sandbox ends with the runner in any case.
+const SHUTDOWN_SESSION_MS = 10_000;
+// The longest time that the events of another agent keep everything else in the runner waiting.
+const PUMP_SLICE_MS = 10;
 // Deleting a spool file and starting it again costs several fsyncs, so a run at work keeps its file between two events.
 const SPOOL_DROP_MS = 2_000;
 const GATES_CHECK_MS = 15_000;
@@ -115,6 +120,8 @@ export interface RunnerOptions {
   workspaces?: WorkspaceManager;
   // Time between two workspace retention sweeps. Defaults to RETENTION_SWEEP_MS.
   sweep_ms?: number;
+  // How long the end of the runner waits for a session of another agent. Defaults to SHUTDOWN_SESSION_MS.
+  shutdown_session_ms?: number;
   // How long a stop in the middle of a turn waits for the result of its interrupt. Defaults to STOP_INTERRUPT_WAIT_MS.
   stop_interrupt_wait_ms?: number;
   // How long a command waits for the processes of a killed session to end. Default COMMAND_WAIT_MS.
@@ -598,9 +605,22 @@ export function createRunner(options: RunnerOptions): Runner {
     id !== null && [...(record.sessions ?? []).map((one) => one.session_id), ...(record.implement_sessions ?? []), ...(record.plan_sessions ?? [])].includes(id);
 
   async function pump(live: LiveSession): Promise<void> {
+    // Each event is flushed to the disk, and another agent can send thousands of them at once.
+    const other = live.agent !== "claude";
+    let since = performance.now();
+    const breathe = async (): Promise<void> => {
+      if (performance.now() - since < PUMP_SLICE_MS) return;
+      await new Promise((resolve) => setImmediate(resolve));
+      since = performance.now();
+    };
     try {
       for await (const message of live.session.messages) {
+        if (other) await breathe();
         if (live.ended) continue;
+        if (message.type === ACP_NOTE) {
+          emit(live, null, { type: "log", level: "warn", message: String(message.text) });
+          continue;
+        }
         // The driver starts over without the conversation: it reads the full instruction.
         if (message.type === RESUME_FAILED) live.heldPrompt = live.fullPrompt;
         const events = live.mapper.map(message);
@@ -610,6 +630,8 @@ export function createRunner(options: RunnerOptions): Runner {
           throw new Error(`${agentTitle(live.agent)} gave its session the id of an earlier session of this run`);
         }
         for (const mapped of events) {
+          if (other) await breathe();
+          if (other && live.ended) break;
           if (mapped.event.type === "session.started" && live.stage) {
             mapped.event.stage = live.stage;
             mapped.event.read_only = live.read_only;
@@ -1031,7 +1053,8 @@ export function createRunner(options: RunnerOptions): Runner {
     }
     // After the copy: a link of the clone can lead somewhere else by then.
     const nested = claudePaths(record.claude_nested ?? {});
-    if (nested.length > 0) start.deny_write = withLinkTargets(record.path, nested.map((rel) => join(record.path, rel)));
+    const fixed = [...nested, ...(claude ? [] : instructionPaths(agent).filter((rel) => existsSync(join(record.path, rel))))];
+    if (fixed.length > 0) start.deny_write = withLinkTargets(record.path, fixed.map((rel) => join(record.path, rel)));
     cleanup.beforeSession(run);
     try {
       live = startSession(command.run_id, start, { agent, stage: command.stage, read_only: command.read_only, ticket: run, source: "orchestrator", command: commandId });
@@ -1409,7 +1432,7 @@ export function createRunner(options: RunnerOptions): Runner {
       for (const runId of [...preparing.keys()]) stopPreparing(runId, SHUT_DOWN);
       const sessions = [...active.values(), ...[...tickets.values()].flatMap((run) => [...run.sessions])];
       for (const run of tickets.values()) run.abort.abort(SHUT_DOWN);
-      await Promise.all(sessions.map((live) => stopSession(live, SHUT_DOWN)));
+      await Promise.all(sessions.map((live) => (live.agent === "claude" ? stopSession(live, SHUT_DOWN) : Promise.race([stopSession(live, SHUT_DOWN), new Promise((resolve) => setTimeout(resolve, options.shutdown_session_ms ?? SHUTDOWN_SESSION_MS).unref())]))));
       // Gates stop at once; a git or gh call of a delivery or of a run being prepared may not. Its progress is saved
       // step by step, and a command still at work writes its result to the state folder when it ends.
       const chains = Promise.all([...[...tickets.values()].flatMap((run) => [run.chain, run.commenting ?? Promise.resolve()]), ...inFlight.values(), ...launches, reverts.stop(), doctor?.stop()]);

@@ -4,7 +4,8 @@ import { DEFAULT_TRACKER, createForge, trackerRefusal, type Forge, type ForgeOpt
 import type { RunnerConfig } from "../config.ts";
 import { gitIdentityProblem } from "../delivery/deliver.ts";
 import { repoGatesEntry, type RoundGuard } from "../gates/gates.ts";
-import { GIT_GUARDED, INSTRUCTIONS_GUARDED, SETTINGS_GUARDED, snapshot, topClaudeHash } from "../workspace/guard.ts";
+import { instructionPaths } from "../agents/profiles.ts";
+import { GIT_GUARDED, SETTINGS_GUARDED, snapshot, topClaudeHash } from "../workspace/guard.ts";
 import type { RepoMap } from "../workspace/repos.ts";
 import { saveRecord, type RepoRecord, type TicketRecord } from "./run-record.ts";
 import { describeSandboxOpened, repoSandboxOpened, type ResolvedSandbox } from "../sandbox/sandbox.ts";
@@ -332,7 +333,7 @@ export function runPreparation(ports: RunPreparePorts) {
         gates: spec.gates,
         git_guard: snapshot(clone.path, GIT_GUARDED),
         settings_guard: snapshot(clone.path, SETTINGS_GUARDED),
-        instructions_guard: snapshot(clone.path, INSTRUCTIONS_GUARDED),
+        instructions_guard: snapshot(clone.path, instructionPaths(command.agent)),
       };
       if (forgeHost) record.forge_host = forgeHost;
       if (!clone.fetched) record.unfetched = true;
@@ -501,7 +502,7 @@ export function runPreparation(ports: RunPreparePorts) {
     const runId = record.run_id;
     record.git_guard = snapshot(record.path, GIT_GUARDED);
     record.settings_guard = snapshot(record.path, SETTINGS_GUARDED);
-    record.instructions_guard = snapshot(record.path, INSTRUCTIONS_GUARDED);
+    record.instructions_guard = snapshot(record.path, instructionPaths(record.agent));
     record.claude_nested = nestedNow(record);
     record.claude_top = topClaudeHash(record.path);
     saveRecord(record);

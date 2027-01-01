@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { COMMAND_SEEN, BASE_MERGE_LIMITS, type BaseMergeTarget, type DeliveryStop, type Event } from "@brt/protocol";
 import { deliveryNotOpen } from "../delivery/deliver.ts";
-import { INSTRUCTIONS_GUARDED, SETTINGS_GUARDED, snapshot, topClaudeHash } from "../workspace/guard.ts";
+import { instructionPaths } from "../agents/profiles.ts";
+import { SETTINGS_GUARDED, snapshot, topClaudeHash } from "../workspace/guard.ts";
 import type { RepoMap } from "../workspace/repos.ts";
 import { saveRecord, type TicketRecord } from "./run-record.ts";
 import { CheckoutLost, mergeBase, putBack, type BaseMergeInput, type MergeBaseCommand, type MergedBase } from "../delivery/base-merge.ts";
@@ -88,7 +89,7 @@ export function runMerge(ports: RunMergePorts) {
 
   const guardsNow = (record: TicketRecord): Pick<TicketRecord, "settings_guard" | "instructions_guard" | "claude_nested" | "claude_top"> => ({
     settings_guard: snapshot(record.path, SETTINGS_GUARDED),
-    instructions_guard: snapshot(record.path, INSTRUCTIONS_GUARDED),
+    instructions_guard: snapshot(record.path, instructionPaths(record.agent)),
     claude_nested: nestedNow(record),
     claude_top: topClaudeHash(record.path),
   });

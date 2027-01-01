@@ -48,6 +48,23 @@ it("reads a line that comes in many pieces, and limits the bytes of a line and o
   expect(await turn.failed).toBe("Fake sent more than 100 bytes in one turn");
 });
 
+it("reads no more while the last messages wait, and reads on after a failure", async () => {
+  let waiting = true;
+  const { child, rpc } = connect({ behind: () => waiting });
+  child.stdout.write('{"method":"x"}\n');
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(child.stdout.isPaused()).toBe(true);
+  waiting = false;
+  rpc.resume();
+  expect(child.stdout.isPaused()).toBe(false);
+  waiting = true;
+  child.stdout.write('{"method":"x"}\n');
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(child.stdout.isPaused()).toBe(true);
+  rpc.fail("over");
+  expect(child.stdout.isPaused()).toBe(false);
+});
+
 it("shows the start of a line that is not JSON, and no secret of it", async () => {
   const { child, failed } = connect();
   child.stdout.write("error: cannot open the config API_KEY=sk-ant-REDACTED\n");

@@ -21,8 +21,14 @@ export const ACP_TIMES = {
 };
 export type AcpTimes = typeof ACP_TIMES;
 
-// The updates of one turn that can become events, and the requests. Pieces of text are not counted.
-const MAX_TURN_UPDATES = 100_000;
+// The updates of one turn that become events, and the requests. Each event is written to the disk with a flush. A turn has
+// at most 500 requests to the model, so this leaves room for 20 tool calls in each. Pieces of text and the progress of a
+// call are not counted.
+const MAX_TURN_UPDATES = 20_000;
+// The launcher has limits of its own. Commands of the server and the service manager do not wait much longer.
+const LATE_LAUNCH_MS = 20_000;
+/** What the person has to know of a launch: a note of the sandbox. */
+export const ACP_NOTE = "acp.note";
 
 // The id of a session in BRT: the agent's id of the conversation, the name of its home folder, and one more mark when it
 // goes on with the conversation of an earlier session. The agent chooses only the first part, so it cannot take the id of
@@ -76,6 +82,9 @@ class AcpSession implements DriverSession {
   private conversation: string | null = null;
   private home = mark();
   private announced = false;
+  // Notes of the sandbox: those in the log of the run, and those that the agent has read.
+  private readonly logged = new Set<string>();
+  private readonly told = new Set<string>();
   // The tool calls that did not end, and whether each is a command.
   private readonly tools = new Map<string, boolean>();
   private checkedAt = -Infinity;
@@ -89,6 +98,7 @@ class AcpSession implements DriverSession {
     this.options = options;
     this.times = times;
     this.title = agentTitle(profile.name);
+    this.messages.onEmpty = () => this.link?.rpc.resume();
     this.send(options.resume?.prompt ?? options.prompt, options.prompt_uuid);
     this.finished = this.run();
   }
@@ -271,16 +281,22 @@ class AcpSession implements DriverSession {
       // Its process may come in this moment. The end of the session says that nothing of it runs, so that waits for it.
       const gone = launching.then((late) => late.stop()).catch(() => undefined);
       let timer: NodeJS.Timeout | undefined;
-      await Promise.race([gone, new Promise((resolve) => (timer = setTimeout(resolve, this.times.launch_ms + this.times.stop_ms)))]);
+      await Promise.race([gone, new Promise((resolve) => (timer = setTimeout(resolve, Math.min(LATE_LAUNCH_MS, this.times.stop_ms))))]);
       clearTimeout(timer);
       throw err;
     }
     const rpc = new AcpConnection(process.child, this.title, {
       notification: (method, params) => this.notified(method, params),
       request: (method, params) => (method === "session/request_permission" ? this.permission(params) : undefined),
+      behind: () => !this.messages.empty,
     });
     const link: Link = { process, rpc, capabilities: {}, version: undefined };
     this.link = link;
+    for (const note of process.notes ?? []) {
+      if (this.logged.has(note)) continue;
+      this.logged.add(note);
+      this.messages.push({ type: ACP_NOTE, text: note });
+    }
     if (this.halt.signal.aborted) throw new Error("the session was stopped");
     const hello = await this.call(link, "initialize", { protocolVersion: PROTOCOL, clientCapabilities: {} });
     if (hello.protocolVersion !== PROTOCOL) throw new Error(`${this.title} speaks version ${typeof hello.protocolVersion === "number" ? hello.protocolVersion : "unknown"} of the Agent Client Protocol, and the runner speaks version ${PROTOCOL}`);
@@ -335,8 +351,11 @@ class AcpSession implements DriverSession {
       prompt.settle = (failure) => (failure === null ? resolve({}) : reject(failure));
     });
     this.tools.clear();
+    const notes = (link.process.notes ?? []).filter((note) => !this.told.has(note));
+    for (const note of notes) this.told.add(note);
+    const text = notes.length === 0 ? prompt.text : `${prompt.text}\n\nNotes of the runner about this session. Name each of them in your answer, so that the person knows what you did not see:\n${notes.map((note) => `- ${note}`).join("\n")}`;
     prompt.sent = true;
-    const answer = link.rpc.request("session/prompt", { sessionId: this.conversation, prompt: [{ type: "text", text: prompt.text }] }).then(
+    const answer = link.rpc.request("session/prompt", { sessionId: this.conversation, prompt: [{ type: "text", text }] }).then(
       (result) => ({ result }),
       (err: unknown) => {
         if (err instanceof AcpError) return { error: { code: err.code, message: err.message } };
@@ -360,12 +379,12 @@ class AcpSession implements DriverSession {
     if (method !== "session/update" && !/^_?x\.ai\/session_notification$/.test(method)) return;
     if (prompt?.sent !== true || params.sessionId !== this.conversation) return;
     const update = fields(params.update);
-    this.counted(prompt, update.sessionUpdate);
+    const tool = toolUpdate(update);
+    this.counted(prompt, update.sessionUpdate, tool?.done === true);
     this.messages.push({ type: ACP_UPDATE, update });
     if (update.sessionUpdate === "response_completed") prompt.calls++;
     const max = this.options.limits.max_turns;
     if (max !== undefined && update.sessionUpdate === "tool_call" && prompt.calls >= max) this.cut(prompt, "max_turns");
-    const tool = toolUpdate(update);
     if (tool === null) return;
     const shell = tool.shell || this.tools.get(tool.id) === true;
     if (!tool.done) {
@@ -377,9 +396,9 @@ class AcpSession implements DriverSession {
     if (shell) this.checkSoon(prompt);
   }
 
-  private counted(prompt: Prompt, kind: unknown): void {
+  private counted(prompt: Prompt, kind: unknown, done: boolean): void {
     if (kind === "agent_message_chunk" || kind === "agent_thought_chunk" || kind === "tool_call" || kind === "response_completed") prompt.output = true;
-    if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") return;
+    if (!done && kind !== "tool_call" && kind !== "response_completed") return;
     if (++prompt.updates > MAX_TURN_UPDATES) this.link?.rpc.fail(`${this.title} sent more than ${MAX_TURN_UPDATES} updates in one turn`);
   }
 
@@ -414,7 +433,7 @@ class AcpSession implements DriverSession {
 
   private permission(params: Fields): Fields {
     const write = this.options.workspace !== undefined;
-    if (this.current !== null) this.counted(this.current, "request");
+    if (this.current !== null) this.counted(this.current, "request", true);
     const choices = Array.isArray(params.options) ? params.options.map(fields) : [];
     const find = (kind: string) => {
       const id = choices.find((choice) => choice.kind === kind)?.optionId;

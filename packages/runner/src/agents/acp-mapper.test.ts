@@ -1,7 +1,9 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import { MAX_MESSAGE_TEXT } from "../hub/event-guard.ts";
 import { ACP_TURN, ACP_UPDATE, AcpMapper } from "./acp-mapper.ts";
-import { AGENT_PROFILES, agentSandboxNote } from "./profiles.ts";
+import { AGENT_PROFILES, agentSandboxNote, instructionPaths } from "./profiles.ts";
 
 const update = (fields: Record<string, unknown>) => ({ type: ACP_UPDATE, update: fields });
 const events = (mapper: AcpMapper, ...messages: Parameters<AcpMapper["map"]>[0][]) => messages.flatMap((message) => mapper.map(message)).map(({ event }) => event);
@@ -45,6 +47,26 @@ it("starts Grok without questions, without a shared process and with the address
   expect(grok.args({ model: "grok-4.6" })).toEqual(["agent", "--model", "grok-4.6", "--always-approve", "--no-leader", "stdio"]);
   expect(grok.args({ model: undefined })).not.toContain("--model");
   for (const url of ["http://127.0.0.1:81", "http://127.0.0.1:81/", "http://127.0.0.1:81/v1"]) expect(grok.env(url).GROK_CLI_CHAT_PROXY_BASE_URL).toBe("http://127.0.0.1:81/v1");
+});
+
+it("does not read the rules of Cursor, and guards every other instruction file that Grok loads", () => {
+  const env = AGENT_PROFILES.grok.env("http://127.0.0.1:81");
+  for (const name of ["RULES", "AGENTS", "SKILLS", "MCPS", "HOOKS"]) expect(env[`GROK_CURSOR_${name}_ENABLED`]).toBe("false");
+  expect(instructionPaths("grok")).toEqual(["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "Agents.md", "Claude.md", "AGENT.md", ".grok/rules", ".claude/rules"]);
+  for (const agent of [undefined, "claude"] as const) expect(instructionPaths(agent)).toEqual(["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"]);
+});
+
+it("keeps only the part that it needs of a long output", () => {
+  const mapper = new AcpMapper("grok");
+  setFlagsFromString("--expose-gc");
+  const collect = runInNewContext("gc") as () => void;
+  const line = (n: number): string => JSON.stringify(update({ sessionUpdate: "tool_call", toolCallId: `t${n}`, kind: "read", status: "in_progress", content: [{ type: "content", content: { type: "text", text: `${n}${"c".repeat(5_000_000)}` } }] }));
+  collect();
+  const before = process.memoryUsage().heapUsed;
+  for (let n = 0; n < 20; n++) mapper.map(JSON.parse(line(n)) as Parameters<AcpMapper["map"]>[0]);
+  collect();
+  expect(process.memoryUsage().heapUsed - before).toBeLessThan(30_000_000);
+  expect(events(mapper, update({ sessionUpdate: "tool_call_update", toolCallId: "t7", status: "completed" })).at(-1)).toMatchObject({ output: `7${"c".repeat(19_999)}`, truncated: true });
 });
 
 it("does not name a tool of Claude in the note of the sandbox", () => {

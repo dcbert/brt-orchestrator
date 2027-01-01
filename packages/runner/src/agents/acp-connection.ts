@@ -6,7 +6,8 @@ import { redactText } from "../session/redact.ts";
 
 export const MAX_LINE_BYTES = 16 * 1024 * 1024;
 // A process of an agent lives for one turn, so this is also the limit of a turn.
-export const MAX_RECEIVED_BYTES = 512 * 1024 * 1024;
+// A long honest turn sends its text in many small pieces, each with about 300 bytes around it.
+export const MAX_RECEIVED_BYTES = 2 * 1024 * 1024 * 1024;
 // Answers that the agent did not read.
 const MAX_UNREAD_BYTES = 4 * 1024 * 1024;
 const MAX_ID = 200;
@@ -43,6 +44,8 @@ export interface AcpHandlers {
   notification(method: string, params: Fields): void;
   // undefined: the client does not have this method.
   request(method: string, params: Fields): Fields | undefined;
+  // true: what was given has not been worked on yet. Nothing more is read until resume().
+  behind?(): boolean;
 }
 
 export interface AcpLimits {
@@ -74,7 +77,10 @@ export class AcpConnection {
     this.title = title;
     this.handlers = handlers;
     this.limits = { line_bytes: MAX_LINE_BYTES, received_bytes: MAX_RECEIVED_BYTES, ...limits };
-    child.stdout.on("data", (chunk: Buffer) => this.guarded(() => this.read(chunk)));
+    child.stdout.on("data", (chunk: Buffer) => this.guarded(() => {
+      this.read(chunk);
+      if (this.failure === null && this.handlers.behind?.() === true) child.stdout.pause();
+    }));
     child.stderr.on("data", (chunk: Buffer) => this.guarded(() => (this.stderr = (this.stderr + chunk.subarray(-4 * MAX_STDERR).toString("utf8")).slice(-MAX_STDERR))));
     // A stream that breaks because the agent is gone: its exit says more.
     for (const stream of [child.stdin, child.stdout, child.stderr]) stream.on("error", () => undefined);
@@ -101,9 +107,15 @@ export class AcpConnection {
     this.write({ method, params });
   }
 
+  resume(): void {
+    if (this.child.stdout.isPaused()) this.child.stdout.resume();
+  }
+
   fail(reason: string): void {
     if (this.failure !== null) return;
     this.failure = new Error(reason);
+    // Read on and drop it: a full pipe would keep the agent from its end.
+    this.resume();
     this.line = Buffer.alloc(0);
     for (const { reject, timer } of this.waiting.values()) {
       clearTimeout(timer);

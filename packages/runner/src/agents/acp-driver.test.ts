@@ -7,7 +7,7 @@ import { FIXTURES, type DriverSession, type StartSessionOptions } from "@brt/tes
 import { must, waitFor } from "../testing/test-support.ts";
 import { FAKE_PROFILE, fakeLaunch, steps } from "../testing/acp-test-support.ts";
 import { guardEvent } from "../hub/event-guard.ts";
-import { createAcpDriver, type AcpTimes } from "./acp-driver.ts";
+import { ACP_NOTE, ACP_TIMES, createAcpDriver, type AcpTimes } from "./acp-driver.ts";
 import { AcpMapper } from "./acp-mapper.ts";
 import type { LaunchAgent, ModelUse } from "./agent-process.ts";
 
@@ -215,6 +215,13 @@ describe("interrupt and stop", () => {
     expect(await run.turn(1)).toMatchObject({ outcome: "error", problem: text, summary: text, usage: { cost_usd_estimate: 0.1 } });
   });
 
+  it("does not wait for ever for a launch that never ends", async () => {
+    const run = start(steps(), {}, { stop_ms: 30 }, () => new Promise(() => undefined));
+    await run.session.stop();
+    expect(await run.failed()).toBeNull();
+    expect(ACP_TIMES.stop_ms).toBeLessThanOrEqual(20_000);
+  });
+
   it("does not wait for ever for the end of the process", async () => {
     const stuck: LaunchAgent = async (...args) => ({ ...(await fake.launch(...args)), stop: () => new Promise(() => undefined) });
     expect(await start(steps(), {}, { stop_ms: 30 }, stuck).failed()).toBe("Grok Build did not stop within 0.03 s");
@@ -307,7 +314,20 @@ describe("an agent that fails", () => {
   it("limits the open tool calls and the updates of one turn", async () => {
     const line = (id: string, session: number) => JSON.stringify({ method: "session/update", params: { sessionId: `fake-session-${session}`, update: { sessionUpdate: "tool_call", toolCallId: id } } });
     expect(await start(steps(["burst", { lines: 1_001, line: line("t#", 1) }], ["hang"])).failed()).toBe("Grok Build has more than 1000 open tool calls");
-    expect(await start(steps(["burst", { lines: 100_001, line: line("t", 2) }], ["hang"])).failed()).toBe("Grok Build sent more than 100000 updates in one turn");
+    expect(await start(steps(["burst", { lines: 20_001, line: line("t", 2) }], ["hang"])).failed()).toBe("Grok Build sent more than 20000 updates in one turn");
+  });
+
+  it("does not count pieces of text and the progress of a call", async () => {
+    const line = (update: Record<string, unknown>) => JSON.stringify({ method: "session/update", params: { sessionId: "fake-session-1", update } });
+    const run = start(
+      steps(
+        ["tool", { id: "t1", open: true }],
+        ["burst", { lines: 20_001, line: line({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "x" } }) }],
+        ["burst", { lines: 20_001, line: line({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "in_progress" }) }],
+      ),
+    );
+    expect(await run.turn(1)).toMatchObject({ outcome: "success" });
+    expect(run.of("message.assistant")[0]?.text).toHaveLength(20_001);
   });
 
   it("answers a request that it does not know with an error and goes on", async () => {
@@ -330,6 +350,22 @@ it("puts the text of the login proxy on a turn that failed, and not on one that 
   expect((await run.turn(1)).problem).toBe("log in again with grok login");
   run.session.send(steps(["text", "ok"]));
   expect(await run.turn(2)).not.toHaveProperty("problem");
+});
+
+it("tells the agent once what the sandbox keeps from it, and puts it in the log of the run once", async () => {
+  const launch: LaunchAgent = async (...args) => ({ ...(await fake.launch(...args)), notes: ["a .grok folder is hidden"] });
+  const session = createAcpDriver(launch, FAKE_PROFILE).start({ cwd: dir, limits: {}, prompt: steps(["text", "one"]) });
+  open.push(session);
+  session.send(steps(["text", "two"]));
+  const seen: Record<string, unknown>[] = [];
+  for await (const message of session.messages) {
+    seen.push(message);
+    if (seen.filter((one) => one.type === "acp.turn").length === 2) break;
+  }
+  expect(seen.filter((one) => one.type === ACP_NOTE)).toEqual([{ type: ACP_NOTE, text: "a .grok folder is hidden" }]);
+  const [first, second] = fake.calls("session/prompt").map((call) => (call.params?.prompt as { text: string }[])[0]?.text);
+  expect(first).toContain("- a .grok folder is hidden");
+  expect(second).not.toContain("hidden");
 });
 
 describe("permissions", () => {

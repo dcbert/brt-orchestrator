@@ -100,6 +100,9 @@ function tooDeep(value: unknown): boolean {
   return false;
 }
 
+// A part of a long string keeps the whole of it in memory. This one does not.
+const copied = (text: string): string => Buffer.from(text, "utf16le").toString("utf16le");
+
 /** The facts of a tool call in an update, or null when the update is about something else. */
 export function toolUpdate(update: Fields): { id: string; done: boolean; shell: boolean } | null {
   if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return null;
@@ -226,7 +229,7 @@ export class AcpMapper implements EventMapper {
     let call = this.tools.get(id);
     if (call === undefined) {
       if (this.tools.size >= MAX_OPEN_TOOLS) return [];
-      call = { name: (str(fields(fields(update._meta)["x.ai/tool"]).name) ?? str(update.kind) ?? str(update.title) ?? "unknown").slice(0, 200), started: false, output: "" };
+      call = { name: copied((str(fields(fields(update._meta)["x.ai/tool"]).name) ?? str(update.kind) ?? str(update.title) ?? "unknown").slice(0, 200)), started: false, output: "" };
       this.tools.set(id, call);
     }
     const events: Event[] = [];
@@ -237,7 +240,7 @@ export class AcpMapper implements EventMapper {
       events.push(...this.flushText(), { type: "tool.started", tool_use_id: id, name: call.name, input: tooDeep(input) ? "[brt runner: this input is nested too deep]" : input });
     }
     // Before the call runs, Grok puts the description of the command in the content.
-    if (update.content !== undefined && (done || update.status === "in_progress")) call.output = contentText(update.content).slice(0, MAX_TOOL_OUTPUT + 1);
+    if (update.content !== undefined && (done || update.status === "in_progress")) call.output = copied(contentText(update.content).slice(0, MAX_TOOL_OUTPUT + 1));
     if (!done) return events;
     this.tools.delete(id);
     const raw = fields(update.rawOutput);

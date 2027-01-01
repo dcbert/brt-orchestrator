@@ -1,7 +1,7 @@
 import { DEFAULT_AGENT } from "@brt/protocol";
 import type { BashCall } from "@brt/testkit";
 import { closeRound, roundGuard, type RoundGuard } from "../gates/gates.ts";
-import { GIT_GUARDED, INSTRUCTIONS_GUARDED, SETTINGS_GUARDED, gitLinks, changedPaths, claudeState, collectLimits, isHashLimit, isMarker, limitNote, isUnreadable, nestedClaude, removeInside, snapshot, topClaudeHash } from "../workspace/guard.ts";
+import { GIT_GUARDED, SETTINGS_GUARDED, gitLinks, changedPaths, claudeState, collectLimits, isHashLimit, isMarker, limitNote, isUnreadable, nestedClaude, removeInside, snapshot, topClaudeHash } from "../workspace/guard.ts";
 import type { RepoRecord } from "./run-record.ts";
 import type { ResolvedSandbox } from "../sandbox/sandbox.ts";
 import type { Log } from "../workspace/workspace.ts";
@@ -76,7 +76,7 @@ export function runGuards(ports: RunGuardPorts) {
             [
               ...changedPaths(repo.git_guard, snapshot(repo.path, GIT_GUARDED)),
               ...changedPaths(repo.settings_guard, snapshot(repo.path, SETTINGS_GUARDED)),
-              ...(repo.instructions_guard === undefined ? [] : changedPaths(repo.instructions_guard, snapshot(repo.path, INSTRUCTIONS_GUARDED))),
+              ...(repo.instructions_guard === undefined ? [] : changedPaths(repo.instructions_guard, snapshot(repo.path, Object.keys(repo.instructions_guard)))),
             ].map(
               (rel) => `${repo.rel}/${rel}`,
             ),
@@ -101,7 +101,7 @@ export function runGuards(ports: RunGuardPorts) {
       ...settingsChanged,
       // A settings file in it is named already.
       ...(top !== undefined && top !== record.claude_top && !settingsChanged.some((rel) => rel.startsWith(".claude/")) ? [".claude"] : []),
-      ...(record.repos || record.instructions_guard === undefined ? [] : changedPaths(record.instructions_guard, snapshot(record.path, INSTRUCTIONS_GUARDED))),
+      ...(record.repos || record.instructions_guard === undefined ? [] : changedPaths(record.instructions_guard, snapshot(record.path, Object.keys(record.instructions_guard)))),
       ...nested,
       ...gitLinks(record.path),
       ...(record.repos ?? []).flatMap((repo) => gitLinks(repo.path).map((rel) => `${repo.rel}/${rel}`)),

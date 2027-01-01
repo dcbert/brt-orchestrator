@@ -6,6 +6,12 @@ export class OutputQueue implements AsyncIterable<DriverMessage> {
   private waiter: (() => void) | null = null;
   private done = false;
   private error: Error | null = null;
+  // Called each time the reader asks for more and there is nothing.
+  onEmpty: (() => void) | null = null;
+
+  get empty(): boolean {
+    return this.items.length === 0;
+  }
 
   push(message: DriverMessage): void {
     if (this.done) return;
@@ -36,6 +42,7 @@ export class OutputQueue implements AsyncIterable<DriverMessage> {
         if (this.error) throw this.error;
         return;
       }
+      this.onEmpty?.();
       await new Promise<void>((resolve) => (this.waiter = resolve));
     }
   }
