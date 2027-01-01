@@ -32,7 +32,7 @@ All facts about other tools come from their own official pages, **read on 27 Dec
 
 | Tool | Agents and machines | Models | Forges and trackers |
 |---|---|---|---|
-| **BRT** | Several machines, 2 runs at once on each by default; you can change it | Claude only, through Claude Code | GitHub, with GitHub Issues or Jira Cloud tickets. On other git hosts, GitLab too, only [typed tasks](guides/typed-task.md), whose change you take home as a file. Tickets and merge requests on GitLab are not ready: they were never tried on a real GitLab |
+| **BRT** | Several machines, 2 runs at once on each by default; you can change it | Claude, through Claude Code. [Grok Build](guides/coding-agents.md) for typed tasks, as an experiment | GitHub, with GitHub Issues or Jira Cloud tickets. On other git hosts, GitLab too, only [typed tasks](guides/typed-task.md), whose change you take home as a file. Tickets and merge requests on GitLab are not ready: they were never tried on a real GitLab |
 | **Claude Code** | Many sessions on your machine with [agent view](https://code.claude.com/docs/en/agent-view) (research preview), or in the cloud. All share your usage limits | Claude | Local work: any git repo. Cloud: [cloning at Anthropic and opening pull requests need GitHub](https://code.claude.com/docs/en/claude-code-on-the-web) |
 | **GitHub Copilot** | Several sessions at once; a maximum: not found. A session on GitHub Actions [stops after 59 minutes](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-on-github) | Several. [Claude and Codex agents](https://docs.github.com/en/copilot/concepts/agent-capabilities/about-agents/about-third-party-coding-agents) are in public preview | [Only repos on GitHub](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-on-github). GitHub Issues, and [Jira Cloud](https://docs.github.com/en/copilot/how-tos/copilot-integrations/integrate-cloud-agent-with-jira) |
 | **GitLab Duo** | A limit for parallel flows: not found | [A default Claude model](https://docs.gitlab.com/user/duo_agent_platform/model_selection/); others can be chosen for some features. [Self-hosted models](https://docs.gitlab.com/user/duo_agent_platform/) are possible | GitLab and its issues. [Jira Cloud through a custom agent](https://about.gitlab.com/blog/jira-ticket-to-gitlab-mr-with-duo-agent-platform/); its Jira connection is an experiment. Other forges: not found |
@@ -71,7 +71,7 @@ A strict CI with branch protection gives you part of what BRT does, with any of 
 
 ## What BRT cannot do
 
-- Use models other than Claude.
+- Use models other than Claude for all its work. [Grok Build](guides/coding-agents.md) is an experiment, for typed tasks only.
 - Run directly on macOS or Windows. Docker Desktop is [experimental](guides/docker.md#docker-desktop-on-a-mac-or-on-windows).
 - Give people different rights: every login can do everything. There is no company sign-in.
 - Start work at the moment something happens, such as a failed CI job. A schedule can look for new GitHub issues with a label at set times.

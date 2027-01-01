@@ -1,5 +1,5 @@
 # Runner image: the runner, bubblewrap 0.13.1 (it has --overlay-src), socat, gh and jq.
-# Node and Python. Other languages only when BRT_WORKER_TOOLS names them. No Claude login, no forge login. See docs/guides/runner-image.md.
+# Node and Python. Other languages only when BRT_WORKER_TOOLS names them, other agents than Claude only when BRT_AGENTS does. No Claude login, no forge login. See docs/guides/runner-image.md.
 # Build from the repository root:
 #   docker build -f deploy/Dockerfile.runner -t brt-runner:local .
 
@@ -52,6 +52,13 @@ RUN arch="$(dpkg --print-architecture)" \
     && tar -xzf gh.tar.gz \
     && install -D -m 755 "gh_${GH_VERSION}_linux_${arch}/bin/gh" /out/usr/local/bin/gh # brt-image
 
+# The other coding agents of BRT_AGENTS, each in a fixed version. Nothing for "claude", which comes with brt-deps.
+# From brt-gh, which has curl and the certificates.
+FROM brt-gh AS brt-agents
+ARG BRT_AGENTS="claude"
+COPY deploy/worker-agents.sh ./
+RUN mkdir /agents && ./worker-agents.sh /agents $BRT_AGENTS # brt-image
+
 FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS brt-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -86,6 +93,7 @@ ARG BRT_WORKER_TOOLS=""
 ENV BRT_WORKER_TOOLS=$BRT_WORKER_TOOLS
 COPY deploy/worker-tools.sh /usr/local/sbin/brt-worker-tools
 RUN [ -z "$BRT_WORKER_TOOLS" ] || /usr/local/sbin/brt-worker-tools $BRT_WORKER_TOOLS # brt-image
+COPY --from=brt-agents /agents/ /usr/local/bin/
 ENV NODE_ENV=production \
     HOME=/var/lib/brt
 WORKDIR /opt/brt-orchestrator

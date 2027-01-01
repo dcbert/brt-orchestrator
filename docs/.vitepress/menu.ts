@@ -52,6 +52,7 @@ export const menu: Group[] = [
       { text: "Deploy the orchestrator", link: "/guides/deploy-orchestrator" },
       { text: "Add a worker", link: "/guides/add-a-worker" },
       { text: "Runner image", link: "/guides/runner-image" },
+      { text: "Other coding agents", link: "/guides/coding-agents" },
       { text: "Jira, and GitLab (not ready)", link: "/guides/gitlab-jira" },
       { text: "Gates from a template", link: "/guides/gates-from-a-template" },
       { text: "Users and logins", link: "/guides/users" },

@@ -58,13 +58,14 @@ BRT itself sends no usage data. These are the hosts that the server and the work
 | `http-intake.logs.us5.datadoghq.com` | Claude Code on the worker: telemetry | Recorded, only without the variable below | Off by default in the Docker worker |
 | `browser-intake-us5-datadoghq.com`, `downloads.claude.ai`, `raw.githubusercontent.com` | Claude Code on the worker: error reports, updates and release notes | Documented by Claude Code, not seen in the recording | Off by default in the Docker worker |
 | `claude.ai`, `claude.com`, `platform.claude.com` | Claude Code on the worker: the login in the setup step, and its renewal | Documented by Claude Code | Not possible while the worker uses this login |
+| `cli-chat-proxy.grok.com`, `auth.x.ai`, `accounts.x.ai` | Only a worker with [Grok Build](../guides/coding-agents.md): a run with this agent sends its prompts and the code that it reads to the model; the login and its renewal | Documented by Grok Build, not recorded | Do not add Grok Build to the worker |
 | `api.github.com` | `gh` on the worker. The preflight asks for the login at the start and every hour, also when there is none. Ticket runs read the issue and open the pull request, and the state of an open pull request is read every 3 minutes | Recorded | `BRT_PREFLIGHT_INTERVAL_MIN=0` leaves the one at the start. With `BRT_TRACKER=jira` the preflight asks Jira |
 | `cafe.github.com` | `gh` on the worker: telemetry | The address is in the program, and `gh help environment` says that telemetry is on by default. Not seen in the recording | Off by default in the Docker worker (`GH_TELEMETRY=0`). An empty value in `.env` switches it on |
 | `github.com` | git on the worker: fetch and push of your repos. The setup step gets the workspace kit there | In the code | Use only repos without an `origin`, such as the sample repo |
 | `*.atlassian.net` and the login of Atlassian | `twg` on a [Jira worker](../guides/gitlab-jira.md), with its telemetry switched off by the runner | In the code | Do not set `BRT_TRACKER=jira` |
 | Every public host that your setup steps and gates call, for example `registry.npmjs.org` | The commands in your `gates.json`, through the gate proxy | In the code | `BRT_SANDBOX_GATE_NET=0` for gates. Setup steps always have the network. |
 | The webhook URL in **Settings** | The server: a notification when a run waits or ends. Nothing is sent while no URL is set | In the code | Remove the URL |
-| Docker Hub, `deb.debian.org`, `github.com` with its download hosts, `registry.npmjs.org`, `mirrors.edge.kernel.org`, `www.kernel.org` | Docker, only while it builds the images | In the Dockerfiles | Build on another machine and copy the images |
+| Docker Hub, `deb.debian.org`, `github.com` with its download hosts, `registry.npmjs.org`, `mirrors.edge.kernel.org`, `www.kernel.org` | Docker, only while it builds the images. With Grok Build in `BRT_AGENTS` also `x.ai` or `storage.googleapis.com` | In the Dockerfiles | Build on another machine and copy the images |
 
 The web page loads nothing from another host.
 
