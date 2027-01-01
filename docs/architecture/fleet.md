@@ -57,6 +57,8 @@ Only a run that works holds a slot: `queued` with a machine, `preparing`, `runni
 
 The runner counts too. When a `run.start` comes and it has no free slot, it refuses with `at_capacity`, and the run goes back to the queue. The two counts can differ for a short time, for example while an interrupted turn ends. The server then gives that machine no new run until one of its runs changes state, it reconnects, or 60 seconds pass.
 
+The runner also refuses a `run.start` when the coding agent of the run is not ready there, with `agent_not_ready`. The run goes back to the queue in the same way, and the runner connects again to say which agents it has. Until then the server gives that machine no run of this agent.
+
 ## Preflight
 
 The runner checks its setup when it starts, then every `BRT_PREFLIGHT_INTERVAL_MIN` minutes, and when a person asks on the Fleet page:

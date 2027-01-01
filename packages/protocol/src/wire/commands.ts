@@ -17,6 +17,11 @@ export const runExistsError = (runId: string): string => `run ${runId} ${RUN_EXI
 // not keep this answer, so the same command id can be sent again; the server puts the run back in the queue.
 export const AT_CAPACITY = "at_capacity";
 
+// The `code` of a command.result that refuses run.start because the coding agent of the run is missing or not ready on
+// the machine, for example without a login. Not kept, and back to the queue, as AT_CAPACITY. The server gives the machine
+// no run of this agent until its next hello.
+export const AGENT_NOT_READY = "agent_not_ready";
+
 // The `code` of a command.result that refuses a command because the runner is shutting down, or that ends a run.start of
 // a ticket run whose preparation the shutdown cut. The runner does not keep this answer, so the same command id can be
 // sent again after the restart. It says only that this command did not finish now, never that an earlier send of it did

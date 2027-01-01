@@ -1,4 +1,4 @@
-import { AgentName, ChangeType, CreateRunRequest, DEFAULT_AGENT, MAX_TASK_TEXT, MAX_TASK_TITLE, PRESET_LIMITS, PROJECT_LIMITS, PickedRepos, RunMode, SETTINGS_LIMITS, TicketKey, WorkspaceName, findPreset, VERIFY_PRESET, defaultPresetOf, projectsHolding, type Run } from "@brt/protocol";
+import { AGENT_NAMES, AGENT_TITLES, AgentName, ChangeType, CreateRunRequest, DEFAULT_AGENT, MAX_TASK_TEXT, MAX_TASK_TITLE, PRESET_LIMITS, PROJECT_LIMITS, PickedRepos, RunMode, SETTINGS_LIMITS, TicketKey, WorkspaceName, findPreset, VERIFY_PRESET, defaultPresetOf, projectsHolding, type Run } from "@brt/protocol";
 import { z } from "zod";
 import { BY_SERVER, type AccessWho } from "../access/access-log.ts";
 import { mcpTokenRow } from "../access/mcp-tokens.ts";
@@ -33,8 +33,8 @@ const StartRunInput = z.strictObject(
     mode: RunMode.optional().describe("verify: read only, nothing is delivered"),
     verify_gates: z.literal(true).optional(),
     preset: z.string().max(PRESET_LIMITS.name).optional().describe("A preset id of list_targets. Left out: the default preset of the project"),
-    model: z.string().max(100).optional(),
-    agent: AgentName.optional().describe("An agent id of list_targets. Its can_run says for which runs. Left out: the default agent when it can do this run, else claude. An agent that cannot do this kind of run is refused"),
+    model: z.string().max(100).optional().describe("A model of the agent. Without `agent` the run uses claude"),
+    agent: AgentName.optional().describe("An agent id of list_targets. Its can_run says for which runs. Left out: claude when model is given, else the default agent when it can do this run, else claude. An agent that cannot do this kind of run is refused"),
     plan: z.literal(true, { error: "plan can only be true: MCP cannot turn off a plan step" }).optional().describe("Ticket runs: a person approves a plan in the web page before any code is written"),
     limits: z.strictObject({ max_cost_usd: z.number().positive().optional(), max_turns: z.number().int().positive().optional(), max_wall_ms: z.number().int().positive().optional() }).optional(),
   },
@@ -76,9 +76,10 @@ function projectAsksForPlan(orchestrator: ToolContext["orchestrator"], { repo, w
 
 export function startTool(context: ToolContext, token: string, row: McpTokenRow): McpTool {
   const { orchestrator, base } = context;
+  const others = `Not exact for ${AGENT_NAMES.filter((name) => name !== DEFAULT_AGENT).map((name) => AGENT_TITLES[name]).join(", ")}`;
   return mcpTool({
     name: "start_run",
-    description: `Start a ticket run (ticket_number, ticket_key, or task for a task in your own words) or a prompt run (prompt) on a repo or workspace of list_targets. Give exactly one of these four. It costs money: at most $${row.max_cost_usd} per run and ${row.runs_per_hour} runs per hour. It starts at once. Nothing of a ticket run is delivered until a person approves it in the web page. With plan true, a preset with a plan step, or a repo of a project whose default preset has one, a ticket run also waits for a person to approve a plan before it writes code; no tool can approve or answer it. A prompt run ends with an answer and has no approval. Returns at once with the run id and the link.`,
+    description: `Start a ticket run (ticket_number, ticket_key, or task for a task in your own words) or a prompt run (prompt) on a repo or workspace of list_targets. Give exactly one of these four. It costs money: at most $${row.max_cost_usd} per run and ${row.runs_per_hour} runs per hour. ${others}: the limit is checked only after each turn, so a turn can go above it. It starts at once. Nothing of a ticket run is delivered until a person approves it in the web page. With plan true, a preset with a plan step, or a repo of a project whose default preset has one, a ticket run also waits for a person to approve a plan before it writes code; no tool can approve or answer it. A prompt run ends with an answer and has no approval. Returns at once with the run id and the link.`,
     readOnly: false,
     input: StartRunInput,
     call: (input) => {
@@ -105,6 +106,7 @@ export function startTool(context: ToolContext, token: string, row: McpTokenRow)
         agent: run.agent ?? DEFAULT_AGENT,
         ...(run.plan === true ? { plan: true } : {}),
         cost_limit_usd: cost,
+        ...(run.agent === undefined || run.agent === DEFAULT_AGENT ? {} : { cost_limit_note: `The limit is checked after each turn of ${AGENT_TITLES[run.agent]}, so the run can cost more than $${cost}.` }),
         runs_left_this_hour: Math.max(0, row.runs_per_hour - orchestrator.store.mcpStartsInLastHour(row.id)),
         next:
           run.kind === "ticket"

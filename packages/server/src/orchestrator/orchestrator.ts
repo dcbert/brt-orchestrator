@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  AGENT_NOT_READY,
   AT_CAPACITY,
   BASE_MERGE,
   CHANGE_REQUEST_CHECK,
@@ -1429,11 +1430,12 @@ export class Orchestrator {
       this.#stopUnreached(pending.runId, "shut down");
       return;
     }
-    if (pending.type === "run.start" && result.code === AT_CAPACITY && !result.ok && this.#stopSent(pending.runId)) {
-      this.#stopUnreached(pending.runId, "had no free slot");
+    const notReady = !result.ok && result.code === AGENT_NOT_READY;
+    if (pending.type === "run.start" && (result.code === AT_CAPACITY || notReady) && !result.ok && this.#stopSent(pending.runId)) {
+      this.#stopUnreached(pending.runId, notReady ? "could not use the agent of the run" : "had no free slot");
       return;
     }
-    if (pending.type === "run.start" && !result.ok && (shuttingDown || result.code === AT_CAPACITY) && this.#backToQueue(pending.runId, result.error, shuttingDown)) return;
+    if (pending.type === "run.start" && !result.ok && (shuttingDown || notReady || result.code === AT_CAPACITY) && this.#backToQueue(pending.runId, result.error, shuttingDown ? "shutting_down" : notReady ? "agent" : "full")) return;
     if (shuttingDown && this.#waitForRestart(result.command_id, pending)) return;
     this.#commandDone(pending.runId, pending.type, result.ok, result.error, result.command_id, result.code);
   }
@@ -1466,11 +1468,12 @@ export class Orchestrator {
     return true;
   }
 
-  // The runner counts its slots itself and found none free, or it is shutting down. The run waits in the queue again,
-  // and its machine gets no new run until a slot there may be free (see Live.full) or it connects again, so the queue
-  // does not send it back at once. A run whose preparation a runner restart cut has events, so #pinnedTo keeps it on
+  // The runner counts its slots itself and found none free, its agent is not ready, or it is shutting down. The run waits
+  // in the queue again. Its machine gets no new run until a slot there may be free (see Live.full) or it connects again,
+  // and no run of that agent until its next hello, so the queue does not send it back at once. A run whose preparation a runner restart cut has events, so #pinnedTo keeps it on
   // its machine.
-  #backToQueue(runId: string, error: string | undefined, shuttingDown: boolean): boolean {
+  #backToQueue(runId: string, error: string | undefined, why: "full" | "agent" | "shutting_down"): boolean {
+    const shuttingDown = why === "shutting_down";
     const run = this.store.getRun(runId);
     if (run === undefined || run.machine_id === null) return false;
     const cut = run.state === "preparing" && run.kind === "ticket" && !shuttingDown;
@@ -1481,7 +1484,9 @@ export class Orchestrator {
     let back: Run = { ...run, state: "queued", machine_id: null, updated_at: new Date().toISOString() };
     const message = shuttingDown
       ? `machine ${machineId} is shutting down its runner; the run is back in the queue`
-      : `${error ?? `machine ${machineId} is at capacity`}; the run is back in the queue until a slot is free`;
+      : why === "agent"
+        ? `${error ?? `machine ${machineId} cannot use the agent of the run now`}; the run is back in the queue until a machine has the agent ready`
+        : `${error ?? `machine ${machineId} is at capacity`}; the run is back in the queue until a slot is free`;
     this.#atomically(runId, () => {
       if (cut) back = workTime(run, back, this.#appendOrchestratorEvent(back, { type: "run.state_changed", state: "queued", reason: message }));
       this.store.updateRun(back);
@@ -1489,9 +1494,18 @@ export class Orchestrator {
     });
     this.#broadcastRun(back);
     const live = this.#live.get(machineId);
-    if (live !== undefined) live.full = { untilMs: Date.now() + this.#capacityHoldMs, runs: runsKey(machineId, this.store.listRuns()) };
+    if (why === "agent") this.#agentNotReady(machineId, run.agent ?? DEFAULT_AGENT);
+    else if (live !== undefined) live.full = { untilMs: Date.now() + this.#capacityHoldMs, runs: runsKey(machineId, this.store.listRuns()) };
     this.#schedule();
     return true;
+  }
+
+  // The next hello of the machine says it anew.
+  #agentNotReady(machineId: string, agent: string): void {
+    const live = this.#live.get(machineId);
+    if (live?.agents === undefined) return;
+    live.agents = live.agents.map((one) => (one.name === agent && one.ready ? { ...one, ready: false } : one));
+    this.#broadcastMachineId(machineId);
   }
 
   #commandDone(runId: string, type: CommandType, ok: boolean, error: string | undefined, commandId?: string, code?: string, unanswered?: string): void {
@@ -2327,7 +2341,8 @@ export class Orchestrator {
       if (!record.enabled) throw new HttpError(409, `machine ${request.machine_id} is disabled`);
     }
     const shape = { kind: request.kind, typed: request.kind === "ticket" && request.task !== undefined, mode: request.mode };
-    const agent = agentForRun(request.agent, this.#settings.default_agent, shape);
+    // A model without an agent is one of Claude: the default agent must not get it.
+    const agent = agentForRun(request.agent ?? (request.model === undefined ? undefined : DEFAULT_AGENT), this.#settings.default_agent, shape);
     const noAgent = agentRefusal(agent, shape);
     if (noAgent !== null) throw new HttpError(400, noAgent);
     const followed = request.kind === "ticket" && request.follow_up_of !== undefined ? this.#followedRun(request, request.follow_up_of) : undefined;
@@ -2715,7 +2730,7 @@ export class Orchestrator {
   // A person's stop that no runner carries out now: the run is discarded at once and stored so. When the runner comes
   // back and still has the run, #stopOrphan sends it the stop. by: only when the request itself ends the run; for a later
   // end the name is in run.stop_requested.
-  #stopUnreached(runId: string, why: "could not be reached" | "shut down" | "had no free slot", by?: AutoDeliveryActor): void {
+  #stopUnreached(runId: string, why: "could not be reached" | "shut down" | "had no free slot" | "could not use the agent of the run", by?: AutoDeliveryActor): void {
     const run = this.store.getRun(runId);
     if (run === undefined || isTerminal(run.state)) return;
     const reason =

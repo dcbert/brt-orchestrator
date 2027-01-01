@@ -9,11 +9,11 @@ import { NewRunPage } from "./NewRun.tsx";
 // must send the same bytes for the same inputs.
 const RECORDED: Record<string, string> = {
   "ticket, repo and number": "{\"kind\":\"ticket\",\"repo\":\"api\",\"ticket_number\":12,\"labels\":[],\"limits\":{}}",
-  "ticket, every option": "{\"kind\":\"ticket\",\"repo\":\"zeta\",\"ticket_key\":\"PROJ-9\",\"labels\":[\"gpu\"],\"limits\":{\"max_cost_usd\":2.5},\"change_type\":\"fix\",\"instructions\":\"Keep the API.\",\"allow_unfetched_base\":true,\"mode\":\"verify\",\"verify_gates\":true,\"priority\":-4,\"machine_id\":\"a\",\"model\":\"claude-opus-5-5\"}",
+  "ticket, every option": "{\"kind\":\"ticket\",\"repo\":\"zeta\",\"ticket_key\":\"PROJ-9\",\"labels\":[\"gpu\"],\"limits\":{\"max_cost_usd\":2.5},\"change_type\":\"fix\",\"instructions\":\"Keep the API.\",\"allow_unfetched_base\":true,\"mode\":\"verify\",\"verify_gates\":true,\"priority\":-4,\"machine_id\":\"a\",\"model\":\"claude-opus-5-5\",\"agent\":\"claude\"}",
   "ticket, workspace with a number and picked repos": "{\"kind\":\"ticket\",\"workspace\":\"work\",\"repo\":\"web\",\"picked_repos\":[\"web\"],\"ticket_number\":7,\"labels\":[],\"limits\":{},\"priority\":5}",
   "ticket, workspace with a key": "{\"kind\":\"ticket\",\"workspace\":\"work\",\"ticket_key\":\"PROJ-3\",\"labels\":[],\"limits\":{},\"mode\":\"verify\"}",
   "prompt, defaults": "{\"kind\":\"prompt\",\"repo\":\"api\",\"prompt\":\"Count the tests\",\"labels\":[],\"limits\":{}}",
-  "prompt, every option": "{\"kind\":\"prompt\",\"repo\":\"zeta\",\"prompt\":\"Where is the CLI parsed?\",\"labels\":[\"linux\",\"gpu\"],\"limits\":{\"max_cost_usd\":10000},\"mode\":\"verify\",\"priority\":100,\"machine_id\":\"a\",\"model\":\"sonnet\"}",
+  "prompt, every option": "{\"kind\":\"prompt\",\"repo\":\"zeta\",\"prompt\":\"Where is the CLI parsed?\",\"labels\":[\"linux\",\"gpu\"],\"limits\":{\"max_cost_usd\":10000},\"mode\":\"verify\",\"priority\":100,\"machine_id\":\"a\",\"model\":\"sonnet\",\"agent\":\"claude\"}",
 };
 
 const posts: { url: string; method: string; body: string }[] = [];

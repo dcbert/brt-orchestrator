@@ -618,7 +618,8 @@ export function NewRunPage() {
     if (priorityNumber !== 0) body.priority = priorityNumber;
     if (chosenMachine) body.machine_id = chosenMachine;
     if (model.trim()) body.model = model.trim();
-    if (chosenAgent !== null) body.agent = chosenAgent;
+    // The server's default can have changed since the page read it, so the run gets the agent that the form showed.
+    if (agents.shown || body.model !== undefined) body.agent = agent;
     if (projectAsk.send !== undefined) body.project = projectAsk.send;
     sending.current = true;
     mutation.mutate({ body, title: kind === "ticket" && !isTyped && answered?.status === "found" ? answered.title : undefined });

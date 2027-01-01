@@ -74,7 +74,7 @@ describe("the agent in the New run form", () => {
     expect(hint()).not.toContain("can only do");
   });
 
-  it("sends the agent that the person chose, and nothing for the default", async () => {
+  it("sends the agent that the person chose", async () => {
     page([ready]);
     typeTask();
     choose("grok");
@@ -92,7 +92,17 @@ describe("the agent in the New run form", () => {
     typeTask();
     expect(agent()?.selectedOptions[0]?.textContent).toBe("Default (Grok Build)");
     expect(hint()).not.toContain("This run uses Claude");
-    expect(await start()).not.toHaveProperty("agent");
+    // The server can have another default by now.
+    expect((await start()).agent).toBe("grok");
+  });
+
+  it("sends Claude with its model, also without the field", async () => {
+    page([box()]);
+    typeTask();
+    options();
+    fireEvent.change(field("new-run-model"), { target: { value: "opus" } });
+    expect(agent()).toBeNull();
+    expect(await start()).toMatchObject({ model: "opus", agent: "claude" });
   });
 
   it("holds the start when the chosen agent cannot do the run any more", () => {

@@ -38,6 +38,15 @@ describe("start_run with a typed task", () => {
     expect((await start({ ...typed, agent: "claude" })).data.agent).toBe("claude");
     expect((await start({ kind: "ticket", repo: "solar", ticket_number: 1 })).data.agent).toBe("claude");
     expect((await start({ kind: "prompt", repo: "solar", prompt: "x" })).data.agent).toBe("claude");
+    expect((await start({ ...typed, model: "opus" })).data.agent).toBe("claude");
+  });
+
+  it("does not promise a limit that is checked only after a turn", async () => {
+    const { start, url, token } = await starter();
+    expect((await start({ ...typed, agent: "grok" })).data.cost_limit_note).toBe("The limit is checked after each turn of Grok Build, so the run can cost more than $2.");
+    expect((await start(typed)).data).not.toHaveProperty("cost_limit_note");
+    const { tools } = (await rpc(url, token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).body.result;
+    expect(tools.find((t: { name: string }) => t.name === "start_run").description).toContain("Not exact for Grok Build");
   });
 
   it("refuses what does not fit, and then stores and counts nothing", async () => {
@@ -174,6 +183,20 @@ describe("a typed task of MCP with Grok", () => {
     expect(done).toMatchObject({ state: "delivered", patch_file: { bytes: 12 }, pull_requests: [], link: `https://brt.example/#/runs/${id}`, next: expect.stringContaining("No tool gives the file") });
     for (const absent of ["/home/w", "sha256", "diff --git"]) expect(JSON.stringify(done)).not.toContain(absent);
     expect(h.commandTypes().filter((t) => /deliver|push|merge/.test(t))).toEqual([]);
+  });
+
+  it.each([
+    ["build", {}],
+    ["plan", { plan: true }],
+    ["check", { mode: "verify" as const }],
+  ])("does not call its instructions the words of a human: %s", (_name, over) => {
+    const { h, id } = setup({ instructions: "Use the old style.", ...over });
+    if (!("mode" in over) && !("plan" in over)) gatesRound(h, id, 0);
+    const { command } = h.take("session.start");
+    const prompt = command.type === "session.start" ? command.prompt : "";
+    expect(prompt).toContain("Another AI session, which started this run with the token of a person, gives you these instructions");
+    expect(prompt).toContain("Use the old style.");
+    expect(prompt).not.toContain("The human who started this run");
   });
 
   it("goes through the plan step, which a person approves", () => {

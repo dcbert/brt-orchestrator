@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { MEMORY, SettingsUpdate, TYPED_TASK, applySettingsUpdate, type Command, type CreateRunRequest, type Event, type MachineAgent, type Usage } from "@brt/protocol";
+import { AGENT_NOT_READY, MEMORY, SettingsUpdate, TYPED_TASK, applySettingsUpdate, type Command, type CreateRunRequest, type Event, type MachineAgent, type Usage } from "@brt/protocol";
 import { deriveFacts } from "../runs/facts.ts";
 import { spentOf, unreported } from "../runs/run-money.ts";
 import { Harness, IMPL, REMOTE, fence, gatesRound, turn } from "../testing/test-support-delivery.ts";
@@ -80,6 +80,15 @@ describe("the agent of a new run", () => {
     expect(h.orchestrator.createRun({ kind: "prompt", repo: "solar", prompt: "x", labels: [], limits: {}, priority: 0 })).not.toHaveProperty("agent");
   });
 
+  it("is Claude for a request with a model and no agent, whatever the default is", () => {
+    const h = setup();
+    byDefault(h, "grok");
+    const run = create(h, { model: "opus" });
+    expect(run).not.toHaveProperty("agent");
+    expect(starts(h)[0]).toMatchObject({ model: "opus" });
+    expect(starts(h)[0]).not.toHaveProperty("agent");
+  });
+
   it("goes with every start, takes no model of the preset and no memory tools, and nothing is delivered without a person", () => {
     const h = setup(GROK, ":memory:", true);
     h.switchOn();
@@ -143,6 +152,29 @@ describe("a machine without the agent", () => {
     expect(h.store.getRun(id)).toMatchObject({ state: "queued", machine_id: null, queued_reason: "no machine with the repo solar can use Grok Build: on m1, it has no Grok Build" });
   });
 
+  it("whose runner refuses the start gets the run again after its next hello, and not before", () => {
+    const h = setup();
+    const { id } = create(h, { agent: "grok" });
+    h.result(h.take("run.start", false), { error: "machine m1 cannot run Grok Build: it has no login", code: AGENT_NOT_READY });
+    expect(h.store.getRun(id)).toMatchObject({ state: "queued", machine_id: null, queued_reason: expect.stringContaining("no machine with the repo solar can use Grok Build") });
+    expect(starts(h)).toHaveLength(1);
+    expect(h.orchestrator.listMachines()[0]?.agents?.find((one) => one.name === "grok")?.ready).toBe(false);
+    // Only this agent waits: the machine still takes a run of Claude.
+    expect(h.store.getRun(create(h, { agent: "claude" }).id)?.machine_id).toBe("m1");
+    h.connect(CAPABILITIES);
+    expect(h.store.getRun(id)?.machine_id).toBe("m1");
+    expect(starts(h).filter((c) => c.run_id === id)).toHaveLength(2);
+  });
+
+  it("whose runner refuses the start of a stopped run does not bring the run back", () => {
+    const h = setup();
+    const { id } = create(h, { agent: "grok" });
+    h.orchestrator.stop(id);
+    h.result(h.take("run.start", false), { error: "machine m1 cannot run Grok Build: it has no login", code: AGENT_NOT_READY });
+    expect(h.store.getRun(id)).toMatchObject({ state: "discarded" });
+    expect(h.store.eventsAfter(id, 0).at(-1)?.envelope.event).toMatchObject({ type: "run.state_changed", reason: expect.stringContaining("while machine m1 could not use the agent of the run") });
+  });
+
   it("that lost it later starts no session, which an older runner would start with Claude", () => {
     const h = setup();
     const { id } = create(h, { agent: "grok" });
@@ -174,9 +206,11 @@ describe("an agent that this server does not know, after a downgrade", () => {
     const h = setup(GROK, path);
     byDefault(h, "grok");
     const template = { id: "t1", name: "T", kind: "ticket", repo: "solar", labels: [], limits: {}, priority: 0 };
-    sql(path, `UPDATE default_agent SET name = 'future'; UPDATE settings SET data = '${JSON.stringify({ version: 7, repo_limits: { solar: 3 }, templates: [{ ...template, agent: "future" }, { ...template, id: "t2", agent: "grok" }] })}'`);
+    sql(path, `UPDATE default_agent SET name = 'future'; UPDATE settings SET data = '${JSON.stringify({ version: 7, repo_limits: { solar: 3 }, templates: [{ ...template, agent: "future", model: "future-1" }, { ...template, id: "t2", agent: "grok", model: "grok-4.7" }] })}'`);
     h.restart();
-    expect(h.orchestrator.settings).toMatchObject({ version: 7, repo_limits: { solar: 3 }, templates: [{ id: "t1" }, { id: "t2", agent: "grok" }] });
+    expect(h.orchestrator.settings).toMatchObject({ version: 7, repo_limits: { solar: 3 }, templates: [{ id: "t1" }, { id: "t2", agent: "grok", model: "grok-4.7" }] });
+    // Claude would get the model of the other agent.
+    expect(h.orchestrator.settings.templates[0]).not.toHaveProperty("model");
     expect(h.orchestrator.settings.templates[0]).not.toHaveProperty("agent");
     expect(h.orchestrator.settings).not.toHaveProperty("default_agent");
     expect(create(h)).not.toHaveProperty("agent");
@@ -275,4 +309,50 @@ it("counts the whole budget of an ended session that never said a cost", () => {
   h.emit(id, { type: "usage.updated", usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 } }, IMPL);
   h.emit(id, { type: "session.ended", outcome: "closed" }, IMPL);
   expect(unreported(5, deriveFacts(h.store.eventsAfter(id, 0).map((e) => e.envelope)))).toBe(5);
+});
+
+describe("an agent that did not say what a turn cost", () => {
+  const TOKENS: Usage = { input_tokens: 9, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0, incomplete: true };
+  const WHY = "Grok Build did not say what an earlier turn cost, so the limit of $5.00 cannot be kept and the runner did not send this message";
+
+  function atWork(agent: "claude" | "grok"): { h: Harness; id: string; end: (outcome: "interrupted" | "budget_exceeded", usage?: Usage) => void } {
+    const h = setup();
+    const { id } = create(h, { agent, limits: { max_cost_usd: 5 } });
+    toGates(h, id);
+    gatesRound(h, id, 0);
+    h.take("session.start");
+    const begun = started("implement");
+    if (agent === "claude") delete (begun as { agent?: string }).agent;
+    h.emit(id, begun, IMPL);
+    const end = (outcome: "interrupted" | "budget_exceeded", usage = TOKENS): void => {
+      h.emit(id, { type: "message.user", text: "p", source: "human" }, IMPL);
+      h.emit(id, { type: "usage.updated", usage }, IMPL);
+      h.emit(id, { type: "turn.ended", outcome, usage, ...(outcome === "budget_exceeded" ? { summary: agent === "grok" ? WHY : "Reached the maximum budget" } : {}) }, IMPL);
+    };
+    return { h, id, end };
+  }
+
+  it("stops the run as its cost limit does, with the reason of the runner, and a raised limit goes on in a new session", () => {
+    const { h, id, end } = atWork("grok");
+    end("interrupted");
+    h.orchestrator.sendMessage(id, "go on");
+    h.result(h.take("session.send"));
+    end("budget_exceeded");
+    expect(h.store.getRun(id)).toMatchObject({ state: "needs_attention", attention_reason: WHY, cost_limit_reached: true });
+    // The old session may have spent all of its $5.
+    expect(() => h.orchestrator.sendMessage(id, "again")).toThrow("up to $5.00 more by sessions whose cost is not known. Raise the limit to $6.00 or more");
+    h.orchestrator.updateCostLimit(id, 7);
+    expect(h.store.getRun(id)?.state).toBe("running");
+    expect(h.commandTypes()).toContain("session.end");
+    expect(starts(h).at(-1)).toMatchObject({ type: "session.start", stage: "implement", agent: "grok", limits: { max_cost_usd: 2 } });
+  });
+
+  it("changes only the page for Claude: the same stop, with the words of the limit, and no cost is assumed", () => {
+    const { h, id, end } = atWork("claude");
+    end("budget_exceeded");
+    expect(h.store.getRun(id)).toMatchObject({ state: "needs_attention", attention_reason: "the cost limit of $5.00 is reached", cost_limit_reached: true });
+    expect(unreported(5, deriveFacts(h.store.eventsAfter(id, 0).map((e) => e.envelope)))).toBe(0);
+    h.orchestrator.sendMessage(id, "go on");
+    expect(h.take("session.send").command).toMatchObject({ text: expect.stringContaining("go on") });
+  });
 });

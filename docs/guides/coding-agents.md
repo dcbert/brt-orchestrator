@@ -70,12 +70,12 @@ The script installs the version that BRT was tried with, after a check of its ch
 ## Choose the agent
 
 - **For one run:** open **New run**, choose **Type the task**, then pick the agent in the field **Agent**.
-- **For all runs:** in **Settings**, **Default agent**. A run that names no agent takes it. When the default is Grok Build, a run that it cannot do takes Claude.
+- **For all runs:** in **Settings**, **Default agent**. A run that names no agent takes it; one that names a model and no agent uses Claude. When the default is Grok Build, a run that it cannot do takes Claude.
 
 A run with Grok Build starts only on a worker that has it and is logged in. Without such a worker the run waits in the queue.
 
 ## Limits
 
-- **The cost limit is checked after each turn.** Grok Build tells the cost when a turn ends, so one long turn can cost more than the limit. Watch the first runs.
+- **The cost limit is checked after each turn.** Grok Build tells the cost when a turn ends, so one long turn can cost more than the limit. Watch the first runs. When it does not tell the cost of a turn, a run with a limit stops before the next message. **Raise and continue** goes on in a new session, and the old one counts with all the money it was given.
 - **Typed tasks only**, as in the table above.
 - **Your prompts and code go to xAI**, not to Anthropic: see [What goes out](../reference/security.md#what-goes-out).

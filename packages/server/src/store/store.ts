@@ -2633,8 +2633,10 @@ function withoutOwnTables(data: unknown): unknown {
 
 function withoutUnknownAgent(template: unknown): unknown {
   if (typeof template !== "object" || template === null || !("agent" in template) || AgentName.safeParse(template.agent).success) return template;
-  const { agent, ...rest } = template;
+  // Its model is one of that agent, and Claude would get it.
+  const { agent, model, ...rest } = template as typeof template & { model?: unknown };
   void agent;
+  void model;
   return rest;
 }
 

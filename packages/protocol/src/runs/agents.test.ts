@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { agentForRun, agentProblem, agentRefusal, type AgentRun } from "./agents.ts";
 import { Settings, SettingsUpdate, applySettingsUpdate } from "../wire/api.ts";
+import { Event } from "../wire/events.ts";
 import { fitsRun, type PlacementMachine } from "./placement.ts";
 
 const TYPED: AgentRun = { kind: "ticket", typed: true };
@@ -42,4 +43,10 @@ describe("the agent of a run", () => {
     expect(save({ default_agent: "claude" })).toBe("claude");
     expect(SettingsUpdate.safeParse({ default_agent: "nope" }).success).toBe(false);
   });
+});
+
+it("a session of an agent that this version does not know can still be read", () => {
+  const event = { type: "session.started", model: "m", cwd: "/w", permission_mode: "x", agent: "future" };
+  expect(Event.parse(event)).toEqual(event);
+  for (const agent of ["", "a".repeat(41)]) expect(Event.safeParse({ ...event, agent }).success).toBe(false);
 });

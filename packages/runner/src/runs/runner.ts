@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { agentProblem, agentRefusal, AT_CAPACITY, DEFAULT_AGENT, COMMAND_SEEN, MEMORY, Id, SHUTTING_DOWN, SpoolState, BASE_NOT_FETCHED, BASE_MERGE_AT_WORK, forgeProjectOf, REMOTE_BRANCH_FOUND, runBranchProblem, PROTOCOL_VERSION, formatLogLine, type LogLevel as ProtocolLogLevel, PREFLIGHT_RUN_ERRORS, TYPED_PUSH_REFUSAL, isLocalProject, REPO_ALIAS_PATTERN, runExistsError, workHoldsSlot, type AgentName, type AgentRun, type Command, type Event, type MachineAgent, type Preflight, type RepoSandbox, type RunKind, type RunnerFrame, type ServerFrame, type Stage, type RepoRemote } from "@brt/protocol";
+import { agentProblem, agentRefusal, AGENT_NOT_READY, AT_CAPACITY, DEFAULT_AGENT, COMMAND_SEEN, MEMORY, Id, SHUTTING_DOWN, SpoolState, BASE_NOT_FETCHED, BASE_MERGE_AT_WORK, forgeProjectOf, REMOTE_BRANCH_FOUND, runBranchProblem, PROTOCOL_VERSION, formatLogLine, type LogLevel as ProtocolLogLevel, PREFLIGHT_RUN_ERRORS, TYPED_PUSH_REFUSAL, isLocalProject, REPO_ALIAS_PATTERN, runExistsError, workHoldsSlot, type AgentName, type AgentRun, type Command, type Event, type MachineAgent, type Preflight, type RepoSandbox, type RunKind, type RunnerFrame, type ServerFrame, type Stage, type RepoRemote } from "@brt/protocol";
 import { RESUME_FAILED, type SessionDriver, type StartSessionOptions } from "@brt/testkit";
 import { createAcpDriver } from "../agents/acp-driver.ts";
 import { AcpMapper } from "../agents/acp-mapper.ts";
@@ -163,11 +163,11 @@ export function createRunner(options: RunnerOptions): Runner {
   const agentDrivers = new Map<AgentName, SessionDriver>([["claude", driver]]);
   if (options.agents) for (const profile of Object.values(AGENT_PROFILES)) agentDrivers.set(profile.name, createAcpDriver(options.agents.launch, profile));
   // Why this runner does not start a session of this agent for this run, or null.
-  const agentRefused = (agent: AgentName, run: AgentRun): string | null => {
+  const agentRefused = (agent: AgentName, run: AgentRun): { error: string; code?: string } | null => {
     const refusal = agentRefusal(agent, run);
-    if (refusal !== null) return refusal;
+    if (refusal !== null) return { error: refusal };
     const problem = agentProblem(agent, { agents: options.agents?.list() });
-    return problem === null ? null : `machine ${config.machine_id} cannot run ${agentTitle(agent)}: ${problem}`;
+    return problem === null ? null : { error: `machine ${config.machine_id} cannot run ${agentTitle(agent)}: ${problem}`, code: AGENT_NOT_READY };
   };
   const log = options.log ?? ((level: LogLevel, message: string, runId?: string) => console.error(formatLogLine(level, message, runId)));
   const workspaceRoot = options.workspace_root === undefined ? (options.kit_root ?? null) : options.workspace_root;
@@ -944,7 +944,7 @@ export function createRunner(options: RunnerOptions): Runner {
     const agent = record.agent ?? DEFAULT_AGENT;
     if (command.agent !== undefined && command.agent !== agent) return { ok: false, error: `run ${command.run_id} was started with ${agentTitle(agent)}, so it gets no session of ${agentTitle(command.agent)}` };
     const unfit = agentRefused(agent, { kind: "ticket", typed: record.typed });
-    if (unfit !== null) return { ok: false, error: unfit };
+    if (unfit !== null) return { ok: false, error: unfit.error };
     const claude = agent === "claude";
     const commands = command.read_only ? [] : record.repos ? workspaceSessionCommands(record.repos) : sessionGateCommands(record.gates);
     const general = !command.read_only && command.stage === "implement";
@@ -1060,7 +1060,7 @@ export function createRunner(options: RunnerOptions): Runner {
             (why === REMOTE_BRANCH_FOUND && (command.from_remote_branch === true || command.branch !== undefined)));
         if (spool.nextSeq(runId) > 0 && !again) return { ok: false, error: runExistsError(runId) };
         const unfit = agentRefused(command.agent ?? DEFAULT_AGENT, { kind: command.kind, typed: command.kind === "ticket" && command.task !== undefined });
-        if (unfit !== null) return { ok: false, error: unfit };
+        if (unfit !== null) return { ok: false, ...unfit };
         const workspace = command.kind === "ticket" ? command.workspace : undefined;
         // A workspace run with a ticket key names no repo: `repo` is the workspace name.
         const source = workspace === undefined ? repos.get(command.repo) : "";
@@ -1247,7 +1247,7 @@ export function createRunner(options: RunnerOptions): Runner {
     }
   }
 
-  const notKept = (result: CommandResult): boolean => result.code === AT_CAPACITY || result.code === SHUTTING_DOWN;
+  const notKept = (result: CommandResult): boolean => result.code === AT_CAPACITY || result.code === AGENT_NOT_READY || result.code === SHUTTING_DOWN;
 
   function answer(commandId: string, result: CommandResult): void {
     const frame: RunnerFrame = { type: "command.result", command_id: commandId, ok: result.ok };
@@ -1289,7 +1289,7 @@ export function createRunner(options: RunnerOptions): Runner {
       inFlight.set(commandId, running);
       const result = await running;
       if (closed) return;
-      if (result.code !== AT_CAPACITY) {
+      if (result.code !== AT_CAPACITY && result.code !== AGENT_NOT_READY) {
         if (!notKept(result)) results.set(commandId, result);
         // Without the command id no runner, also an older one, reads the line as the answer of this command.
         const line: Record<string, unknown> = notKept(result) ? { ...result } : { command_id: commandId, ...result };
@@ -1301,7 +1301,10 @@ export function createRunner(options: RunnerOptions): Runner {
         appendFileSync(join(config.state_dir, "commands.jsonl"), `${JSON.stringify(line)}\n`);
       }
       inFlight.delete(commandId);
-      return answer(commandId, result);
+      answer(commandId, result);
+      // After the answer: the server takes it before the connection closes.
+      if (result.code === AGENT_NOT_READY) tellAgents();
+      return;
     }
     answer(commandId, await running);
   }

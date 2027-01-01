@@ -100,11 +100,12 @@ A `command.result` with `ok: false` can carry a `code`. A code the server does n
 | Code | Command | What the server does |
 |---|---|---|
 | `at_capacity` | `run.start` | Every slot of the machine is held. The run goes back to the queue. |
+| `agent_not_ready` | `run.start` | The coding agent of the run is missing or not ready on the machine, for example without a login. The run goes back to the queue, and the machine gets no run of this agent until its runner connects again, which it does at once. |
 | `shutting_down` | any | The runner is shutting down. A queued run goes back to the queue; the open command of a ticket run is sent again when the machine reconnects. A message or an interrupt is logged as failed and is not sent again. A run that a person stopped is discarded. |
 | `base_not_fetched` | `run.start` of a ticket run | The default branch could not be fetched. The run waits for a person. |
 | `remote_branch_found` | `run.start` of a ticket run | The run branch is already on the remote. The run waits for a person. |
 
-The runner does not keep a refusal with `at_capacity` or `shutting_down`, so the same command id can be sent again.
+The runner does not keep a refusal with `at_capacity`, `agent_not_ready` or `shutting_down`, so the same command id can be sent again.
 
 ## Who did it
 

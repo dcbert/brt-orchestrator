@@ -498,9 +498,11 @@ export function parseBlock<S extends z.ZodType>(schema: S, text: string | undefi
 
 // Commands
 
+const throughMcp = (run: Run): { through_mcp?: true } => (run.started_through === "mcp" ? { through_mcp: true } : {});
+
 const issueOf = (run: Run, facts: Facts): IssueText | undefined => {
   const t = subjectOf(run, facts);
-  return t === undefined ? undefined : { repo: t.repo, number: t.number, key: t.key, title: t.title, body: t.body, url: t.url, ...(run.task !== undefined && run.started_through === "mcp" ? { through_mcp: true } : {}) };
+  return t === undefined ? undefined : { repo: t.repo, number: t.number, key: t.key, title: t.title, body: t.body, url: t.url, ...throughMcp(run) };
 };
 
 // The runner must have read the ticket the run names, else everything after works on another ticket.
@@ -900,10 +902,12 @@ export { MIN_SESSION_USD };
 
 const usdText = (value: number): string => `$${value.toFixed(2)}`;
 
+const unknownCost = (facts: Facts): string => (facts.blocked_sessions.size > 0 ? "sessions whose cost is not known" : "sessions that ended without a report of their cost");
+
 // Why no session starts although less than the limit was reported.
 function tooLittle(max: number, facts: Facts): string {
   const unknown = unreported(max, facts);
-  const why = unknown > 0 ? `: ${usdText(spentOf(facts))} was spent, and up to ${usdText(unknown)} more by sessions that ended without a report of their cost` : "";
+  const why = unknown > 0 ? `: ${usdText(spentOf(facts))} was spent, and up to ${usdText(unknown)} more by ${unknownCost(facts)}` : "";
   return `less than ${usdText(MIN_SESSION_USD)} is left of the cost limit of ${usdText(max)}${why}`;
 }
 
@@ -1180,7 +1184,7 @@ function onPlanTurn(d: Draft, run: Run, facts: Facts, turn: Facts["turns"][numbe
   const request = facts.plan.request;
   if (request === undefined) return;
   if (turn.outcome === "budget_exceeded" && run.limits?.max_cost_usd !== undefined) {
-    attention(d, run, facts, costStopReason(run.limits.max_cost_usd), "cost_limit");
+    attention(d, run, facts, turn.refused ?? costStopReason(run.limits.max_cost_usd), "cost_limit");
     return;
   }
   if (turn.outcome !== "success") {
@@ -1458,7 +1462,7 @@ function onCostLimit(d: Draft, run: Run, facts: Facts, max: number): void {
   d.facts = facts;
   const unknown = unreported(max, facts);
   if (max - spent - unknown < MIN_SESSION_USD - 1e-9) {
-    const why = unknown > 0 ? `, and sessions that ended without a report of their cost may have spent up to ${usdText(unknown)}` : "";
+    const why = unknown > 0 ? `, and ${unknownCost(facts)} may have spent up to ${usdText(unknown)}` : "";
     throw new PipelineRefusal(409, `Set ${enough(max, facts)} or more: a session needs ${usdText(MIN_SESSION_USD)} to go on${why}.`);
   }
   // Back to planning, never to code: no person has approved a plan yet.
@@ -1951,6 +1955,8 @@ function advanceStage(run: Run, facts: Facts, ctx: PipelineContext): PipelineSte
         endStage(d, "passed");
         if (baselineMissing(facts)) startNewBaseline(d, run, facts);
         else startGates(d, run, facts, facts.gate_round + 1);
+      } else if (turn.outcome === "budget_exceeded" && run.limits?.max_cost_usd !== undefined) {
+        attention(d, run, facts, turn.refused ?? costStopReason(run.limits.max_cost_usd), "cost_limit");
       } else {
         const reason = turn.outcome === "interrupted" ? "interrupted by the user" : (turn.problem ?? `the turn of the implement session ended with outcome ${turn.outcome}`);
         attention(d, run, facts, reason);

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { Command, MachineAgent } from "@brt/protocol";
+import { AGENT_NOT_READY, type Command, type MachineAgent } from "@brt/protocol";
 import { fakeLaunch, steps } from "../testing/acp-test-support.ts";
 import { must, waitFor } from "../testing/test-support.ts";
 import { clonePath, hub, makeRunner, ofType, restartRunner, root, stateDir, stopRunner, ticketStart, useTicketFixture } from "../testing/ticket-test-support.ts";
@@ -79,6 +79,20 @@ describe("a run with another agent", () => {
     list[0] = { name: "grok", ready: false, problem: "it has no login" };
     expect(await hub.command("c5", typed({ run_id: "r2" }))).toMatchObject({ ok: false, error: "machine m1 cannot run Grok Build: it has no login" });
     expect(fake.launched).toHaveLength(0);
+  });
+
+  it("refuses a start with a code of its own while the agent is not ready, says so in a new hello at once, and takes the same command later", async () => {
+    const list = [READY];
+    makeRunner(undefined, null, agents(list).options);
+    await waitFor(() => hub.frames.some((frame) => frame.type === "hello"));
+    const hellos = () => hub.frames.filter((frame) => frame.type === "hello");
+    list[0] = { name: "grok", ready: false, problem: "it has no login" };
+    expect(await hub.command("c1", typed())).toMatchObject({ ok: false, code: AGENT_NOT_READY });
+    await waitFor(() => hellos().length === 2);
+    expect(hellos()[1]?.agents).toContainEqual(list[0]);
+    list[0] = READY;
+    expect(await hub.command("c1", typed())).toMatchObject({ ok: true });
+    expect(await hub.command("c2", ticketStart("r2", { agent: "grok" }))).not.toHaveProperty("code");
   });
 
   it("refuses it on a runner that has only Claude, and says in the hello what it has", async () => {
