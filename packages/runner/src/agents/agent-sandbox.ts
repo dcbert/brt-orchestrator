@@ -50,7 +50,7 @@ const HOSTS: Readonly<Record<OtherAgent, AgentHost>> = {
     allow: ["GET /v1/settings", "GET /v1/models", "GET /v1/bundle/archive", "GET /v1/feedback/config", "POST /v1/responses"],
     // What version 1.0.122 sends.
     headers: {
-      pass: ["accept", "content-type", "content-encoding", "user-agent", "traceparent", ...["agent-id", "client-identifier", "client-mode", "client-version", "conv-group-id", "conv-id", "doom-loop-check", "exact-repetition-check", "model-override", "req-id", "session-id", "turn-idx"].map((name) => `x-grok-${name}`)],
+      pass: ["accept", "content-type", "content-encoding", "user-agent", "traceparent", ...["agent-id", "client-identifier", "client-mode", "client-version", "conv-group-id", "conv-id", "doom-loop-check", "exact-repetition-check", "model-override", "req-id", "session-id", "turn-idx"].map((name) => `x-grok-${name}`), "x-compaction-at", "x-compactions-remaining"],
       fixed: { "x-xai-token-auth": "xai-grok-cli", "x-authenticateresponse": "authenticate-response" },
       user: ["x-userid", "x-grok-user-id"],
     },
