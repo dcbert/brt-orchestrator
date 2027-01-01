@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_TITLES } from "@brt/protocol";
@@ -16,7 +16,7 @@ import { agentSandboxProblem, findProgram, type OtherAgent } from "./agent-check
 import { GROK_QUIET_ENV, createGrokLogin, type AccountIds, type AgentLogin } from "./agent-login.ts";
 import type { AgentProcess, LaunchAgent } from "./agent-process.ts";
 import { startModelProxy, type ModelHeaders, type ModelProxy, type ModelProxyOptions } from "./model-proxy.ts";
-import { OPENCODE_DATA, OPENCODE_QUIET_ENV, askModels, opencodeConfig, opencodeLogin, opencodeSettings, opencodeTarget } from "./opencode.ts";
+import { OPENCODE_DATA, OPENCODE_QUIET_ENV, askModels, keyPlace, type KeyPlace, opencodeConfig, opencodeLogin, opencodeSettings, opencodeTarget } from "./opencode.ts";
 
 // The ports are in the sandbox's own network namespace, so they meet no other program.
 const MODEL_PORT = 18471;
@@ -94,8 +94,8 @@ const GROK_HOST: AgentHost = {
 const MODEL_URL = `http://127.0.0.1:${MODEL_PORT}`;
 
 // Asks the service for its models first: when it is not there, opencode would only try again and again.
-async function opencodeHost(env: NodeJS.ProcessEnv): Promise<AgentHost> {
-  const settings = opencodeSettings(env);
+async function opencodeHost(env: NodeJS.ProcessEnv, place: KeyPlace): Promise<AgentHost> {
+  const settings = opencodeSettings(env, place);
   if ("problem" in settings) throw new Error(settings.problem);
   const facts = await askModels(settings);
   if ("problem" in facts) throw new Error(facts.problem);
@@ -252,22 +252,42 @@ async function agentHome(sessionDir: string, conversations: string): Promise<str
 
 const MAX_WALK = 500_000;
 const MAX_HIDDEN = 1_000;
-const MAX_INSTRUCTIONS_BYTES = 1024 * 1024;
+const MAX_INSTRUCTIONS_BYTES = 512 * 1024;
 
-// Every entry with this name below the top of the clone, and what it holds. null: not a file that can be compared.
-function nestedFiles(clone: string, name: string): Map<string, string | null> {
-  const found = new Map<string, string | null>();
+// What a file holds, for a comparison. opencode loads none that is larger than 512 KB, so a large one is only that.
+function contentOf(path: string): string {
+  const info = statSync(path, { throwIfNoEntry: false });
+  if (!info?.isFile()) return "no file";
+  return info.size > MAX_INSTRUCTIONS_BYTES ? "too large" : createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+// Every entry with this name below the top of the clone, and what it holds. Of a link also where it leads.
+function nestedFiles(clone: string, name: string): Map<string, string> {
+  const found = new Map<string, string>();
   const folders = [clone];
   let entries = 0;
   for (let dir = folders.pop(); dir !== undefined; dir = folders.pop()) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (++entries > MAX_WALK) throw new Error(`the clone has more than ${MAX_WALK} files, so the runner cannot look for ${name} files in it`);
       const path = join(dir, entry.name);
-      if (entry.isDirectory() && entry.name !== ".git") folders.push(path);
-      else if (entry.name === name && dir !== clone) found.set(path, entry.isFile() && lstatSync(path).size <= MAX_INSTRUCTIONS_BYTES ? createHash("sha256").update(readFileSync(path)).digest("hex") : null);
+      if (entry.isDirectory()) {
+        // Another folder with this name is one that a session can write.
+        if (path !== join(clone, ".git")) folders.push(path);
+      }
+      else if (entry.name === name && dir !== clone) found.set(path, entry.isSymbolicLink() ? `${linkMark(path)}${contentOf(path)}` : contentOf(path));
     }
   }
   return found;
+}
+
+const linkMark = (path: string): string => `link to ${JSON.stringify([readlinkSync(path), real(path)])} `;
+
+// What to hide of an instruction file that changed. A link that was there before the run is the repo's own: when the file
+// that it leads to changed, that file is hidden.
+function hiddenFile(path: string, before: string | undefined, clones: readonly string[], runDir: string): string {
+  const target = real(path);
+  const same = lstatSync(path).isSymbolicLink() && before?.startsWith(linkMark(path)) === true;
+  return same && clones.some((clone) => within(clone, target) && !within(join(clone, ".git"), target)) && contentOf(target) !== "no file" ? target : noLink(path, relative(runDir, path));
 }
 
 // A link is not hidden, since that would hide another part of the change.
@@ -293,11 +313,11 @@ function planted(runDir: string, agent: string, host: Pick<AgentHost, "settings"
   const places = clones.flatMap((clone) => host.settings.map((name) => ({ name, path: join(clone, name) })));
   const known = first(".first.json", () => places.filter(({ path }) => existsSync(path)).map(({ path }) => path), (kept) => (Array.isArray(kept) ? kept.map(String) : []));
   const { nested } = host;
-  const look = (): [string, string | null][] => (nested === undefined ? [] : clones.flatMap((clone) => [...nestedFiles(clone, nested)]));
-  const before = nested === undefined ? new Map() : new Map(first(".first-nested.json", look, (kept) => (Array.isArray(kept) ? (kept as [string, string | null][]) : [])));
+  const look = (): [string, string][] => (nested === undefined ? [] : clones.flatMap((clone) => [...nestedFiles(clone, nested)]));
+  const before = new Map<string, string>(nested === undefined ? [] : first(".first-nested.json", look, (kept) => (Array.isArray(kept) ? (kept as [string, string][]) : [])));
   if (!hide) return { settings: [], nested: [] };
   const settings = places.flatMap(({ name, path }) => (!known.includes(path) && lstatSync(path, { throwIfNoEntry: false }) ? [noLink(path, name)] : []));
-  const changed = look().flatMap(([path, hash]) => (hash !== null && before.get(path) === hash ? [] : [noLink(path, relative(runDir, path))]));
+  const changed = [...new Set(look().flatMap(([path, now]) => (before.get(path) === now ? [] : [hiddenFile(path, before.get(path), clones, runDir)])))];
   if (changed.length > MAX_HIDDEN) throw new Error(`earlier sessions of this run made more than ${MAX_HIDDEN} files with the name ${nested}, which the runner cannot hide from a session that only reads`);
   return { settings, nested: changed };
 }
@@ -432,9 +452,10 @@ export function createAgentLauncher(options: AgentLauncherOptions): LaunchAgent 
       },
       ...(options.log ? { log: options.log } : {}),
     });
+  const place = keyPlace(home, state_dir, options.sandbox);
   const loginOf = (agent: OtherAgent): AgentLogin => {
     if (agent === "grok") return grokLogin;
-    const settings = opencodeSettings(env);
+    const settings = opencodeSettings(env, place);
     if ("problem" in settings) throw new Error(settings.problem);
     return options.logins?.opencode ?? opencodeLogin(settings);
   };
@@ -461,7 +482,7 @@ export function createAgentLauncher(options: AgentLauncherOptions): LaunchAgent 
       if (!within(runDir, real(path)) || real(path) === runDir) throw new Error("the workspace of the session is not inside the folder of its run");
     }
 
-    const host = agent === "grok" ? GROK_HOST : await opencodeHost(env);
+    const host = agent === "grok" ? GROK_HOST : await opencodeHost(env, place);
     if (host.chat !== undefined && start.model !== undefined && start.model !== host.chat.model) throw new Error(`${title} has no model "${start.model}" on this worker. It has: ${host.chat.model}`);
     const ids: AccountIds = { user: randomUUID(), team: randomUUID() };
     const token = host.token(ids);

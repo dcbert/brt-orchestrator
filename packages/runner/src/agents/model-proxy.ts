@@ -6,8 +6,8 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { AgentLogin, StoredLogin } from "./agent-login.ts";
 import type { ModelUse } from "./agent-process.ts";
-import { chatBody, chatReader, type ChatRules } from "./chat-completions.ts";
-import { requestTo, type ModelTarget } from "./opencode.ts";
+import { MAX_CHAT_BYTES, chatBody, chatReader, type ChatRules } from "./chat-completions.ts";
+import { PublicHttpError, requestTo, type ModelTarget } from "./opencode.ts";
 
 /**
  * The login proxy of one session. The program in the sandbox has a login that BRT made up; the proxy takes only requests
@@ -87,6 +87,8 @@ const MAX_HEADER_BYTES = 32 * 1024;
 const IDLE_MS = 600_000;
 const REQUEST_MS = 120_000;
 const MAX_TOLD = 20;
+const MAX_ERROR_BYTES = 64 * 1024;
+const ERROR_MS = 10_000;
 // opencode asks a host that is down again and again, without an end.
 const MAX_FAILED = 5;
 
@@ -180,6 +182,34 @@ function countUsage(answer: IncomingMessage, use: ModelUse, told: (usd: number) 
 function responseHeaders(answer: IncomingMessage, key: string): OutgoingHttpHeaders {
   const skip = named(answer.headers);
   return Object.fromEntries(Object.entries(answer.headers).filter(([name, value]) => value !== undefined && !DROP_RESPONSE.has(name) && !skip.has(name) && (key === "" || !String(value).includes(key))));
+}
+
+// An answer that is an error, whole or its first part, without the key: a host can repeat the headers of a request in it.
+function errorText(answer: IncomingMessage, key: string): Promise<Buffer> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const done = (cut: boolean) => {
+      clearTimeout(timer);
+      if ((answer.headers["content-encoding"] ?? "identity") !== "identity") return resolve(Buffer.alloc(0));
+      let text = Buffer.concat(chunks).toString("latin1");
+      if (key !== "") {
+        for (const form of new Set([key, JSON.stringify(key).slice(1, -1)])) text = text.replaceAll(form, "[the key]");
+        // The first half of the key can be at the cut.
+        if (cut) text = text.slice(0, Math.max(0, text.length - 2 * key.length));
+      }
+      resolve(Buffer.from(text, "latin1"));
+    };
+    const timer = setTimeout(() => answer.destroy(), ERROR_MS);
+    answer.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+      if ((size += chunk.length) > MAX_ERROR_BYTES) answer.destroy();
+    });
+    answer.once("end", () => done(false));
+    answer.once("close", () => done(true));
+    // An answer of the model is paused.
+    answer.resume();
+  });
 }
 
 type Refused = { status: 413 | 503; message: string };
@@ -375,7 +405,7 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
     res.once("close", () => (open -= 1));
     let mine = 0;
     try {
-      const body = await readBody(req, options.max_body_bytes ?? MAX_BODY_BYTES, (bytes) => {
+      const body = await readBody(req, options.max_body_bytes ?? (options.chat ? MAX_CHAT_BYTES : MAX_BODY_BYTES), (bytes) => {
         if (held + bytes > maxHeld) return false;
         held += bytes;
         mine += bytes;
@@ -395,10 +425,12 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
     for (let round = 0; "login" in now; round += 1) {
       const { login } = now;
       const answer = await ask(req, res, path, body, login, model).catch((err: unknown) => {
+        if (err instanceof PublicHttpError) return err.message;
         if (options.chat && !res.destroyed && ++failed >= MAX_FAILED) return null;
         throw err;
       });
       if (answer === null) return say(res, 400, `BRT: no connection to the host of the model, ${failed} times in a row`);
+      if (typeof answer === "string") return say(res, 400, `BRT: ${answer}`);
       const status = answer.statusCode ?? 502;
       if (status < 500) failed = 0;
       else if (options.chat && ++failed >= MAX_FAILED) {
@@ -425,6 +457,15 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
         return say(res, 502, `BRT: the host answered ${status}, which the login proxy does not pass on`);
       }
       if (status < 300) problem = null;
+      if (status >= 400) {
+        answer.on("error", () => undefined);
+        const text = await errorText(answer, login.key);
+        const headers = { ...responseHeaders(answer, login.key), "content-length": text.length };
+        delete headers["content-encoding"];
+        if (res.destroyed) return;
+        res.writeHead(status, headers);
+        return void res.end(text);
+      }
       answer.on("error", () => res.destroy());
       if (model) {
         res.once("close", () => {

@@ -1,19 +1,20 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingMessage, type RequestListener, type Server } from "node:http";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer, request, type IncomingMessage, type RequestListener, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { chatBody, chatReader, chatUsage, type ChatUsage } from "./chat-completions.ts";
-import { askModels, opencodeConfig, opencodeLogin, opencodeSettings, opencodeTarget, type OpencodeSettings } from "./opencode.ts";
+import { PublicHttpError, askModels, keyPlace, localLookup, opencodeConfig, opencodeLogin, opencodeSettings, opencodeTarget, type OpencodeSettings } from "./opencode.ts";
 
 const good = { BRT_OPENCODE_URL: "http://127.0.0.1:8080/v1/", BRT_OPENCODE_MODEL: "org/m-1:q4", BRT_OPENCODE_PRICES: "free" };
+const place = keyPlace(tmpdir(), "/nowhere", null);
 const settingsOf = (env: NodeJS.ProcessEnv): OpencodeSettings => {
-  const found = opencodeSettings(env);
+  const found = opencodeSettings(env, place);
   if ("problem" in found) throw new Error(found.problem);
   return found;
 };
 const problemOf = (env: NodeJS.ProcessEnv): string => {
-  const found = opencodeSettings(env);
+  const found = opencodeSettings(env, place);
   return "problem" in found ? found.problem : "none";
 };
 
@@ -42,6 +43,40 @@ describe("the settings of opencode", () => {
     expect(problemOf({ ...good, BRT_OPENCODE_KEY_FILE: "key" })).toContain("full path");
     expect(settingsOf({ ...good, BRT_OPENCODE_PRICES: "2.5, 0.25, 10" }).prices).toEqual({ input: 2.5, cached: 0.25, output: 10 });
     expect(settingsOf({ ...good, BRT_OPENCODE_PRICES: "0,0,0" }).prices).toBe("free");
+  });
+
+  it("takes plain http only to an address that is not public", () => {
+    const said = (host: string) => problemOf({ ...good, BRT_OPENCODE_URL: `http://${host}:80/v1` });
+    for (const host of ["127.9.9.9", "10.0.0.1", "172.31.0.1", "192.168.1.1", "169.254.1.1", "100.127.0.1", "[::1]", "[fd00::1]", "[fe80::1]", "[::ffff:10.0.0.1]", "a-name"]) expect(said(host), host).toBe("none");
+    for (const host of ["8.8.8.8", "134744072", "172.32.0.1", "100.128.0.1", "0.0.0.0", "[::]", "[2001:4860:4860::8888]", "[::ffff:8.8.8.8]"]) expect(said(host), host).toContain("public one with http");
+    expect(problemOf({ ...good, BRT_OPENCODE_URL: "https://8.8.8.8/v1" })).toBe("none");
+  });
+
+  it("gives a connection with http only the addresses of a name that are not public", () => {
+    const look = (...addresses: string[]) => {
+      const resolve = (_host: string, _options: object, done: (err: null, found: object[]) => void) => done(null, addresses.map((address) => ({ address, family: 4 })));
+      let got: unknown[] = [];
+      localLookup(resolve as never)("name", { all: true }, (...all) => (got = all));
+      return got;
+    };
+    expect(look("8.8.8.8", "10.0.0.1")).toEqual([null, [{ address: "10.0.0.1", family: 4 }]]);
+    expect(look("8.8.8.8")[0]).toBeInstanceOf(PublicHttpError);
+  });
+
+  it("takes a key file only where a sandbox hides the whole folder", () => {
+    const home = mkdtempSync(join(tmpdir(), "brt-home-"));
+    for (const dir of ["cfg/tools/state/runs", "out"]) mkdirSync(join(home, dir), { recursive: true });
+    const where = { home: join(home, "cfg"), state: join(home, "cfg/tools/state"), tools: [join(home, "cfg/tools")] };
+    const said = (file: string) => {
+      const found = opencodeSettings({ ...good, BRT_OPENCODE_KEY_FILE: join(home, file) }, where);
+      return "problem" in found ? found.problem : "none";
+    };
+    writeFileSync(join(home, "out", "key"), "k");
+    symlinkSync(join(home, "out", "key"), join(home, "cfg", "link"));
+    symlinkSync(join(home, "out"), join(home, "cfg", "dir"));
+    for (const file of ["cfg/key", "cfg/tools/state/key"]) expect(said(file), file).toBe("none");
+    for (const file of ["out/key", "cfg/link", "cfg/dir/new", "cfg/../out/key", "cfg/tools/key", "cfg/tools/state/runs/r1/key"]) expect(said(file), file).toContain("must be below the home folder");
+    rmSync(home, { recursive: true, force: true });
   });
 
   it("switches off in its configuration what would load code, connect or ask a person", () => {
@@ -134,6 +169,11 @@ describe("the model service of opencode", () => {
   });
 });
 
+it("does not connect to a public address with http", async () => {
+  const req = request({ host: "name", port: 1, lookup: localLookup(((_host: string, _options: object, done: (err: null, found: object[]) => void) => done(null, [{ address: "192.0.2.1", family: 4 }])) as never) });
+  expect(await new Promise((resolve) => req.once("error", resolve))).toBeInstanceOf(PublicHttpError);
+});
+
 describe("chat completions", () => {
   const rules = { model: "m1", prices: "free" as const };
   const body = (value: unknown) => chatBody([Buffer.from(typeof value === "string" ? value : JSON.stringify(value))], rules);
@@ -143,8 +183,25 @@ describe("chat completions", () => {
     expect(JSON.parse(String(sent))).toEqual({ model: "m1", messages: [{ role: "user", content: "é" }], stream: true, stream_options: { include_usage: true }, tools: [{ type: "function", function: { name: "a" } }] });
     expect(body({ model: "dear", messages: [] })).toContain("only the model m1");
     // Another reader could take the first of two equal names.
-    expect(String(body('{"model":"dear","model":"m1"}'))).toBe('{"model":"m1"}');
+    expect(String(body('{"model":"dear","model":"m1","messages":[]}'))).toBe('{"model":"m1","messages":[]}');
     for (const text of ["", "[]", "null", "{"]) expect(body(text)).toContain("not a JSON object");
+  });
+
+  it("sends on only text and images that are in the request, since the service would fetch another address itself", () => {
+    const image = { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0=" } };
+    const say = (...content: unknown[]) => body({ model: "m1", messages: [{ role: "user", content }] });
+    expect(JSON.parse(say({ type: "text", text: "a" }, { ...image, file: "/etc/passwd" }).toString())).toEqual({ model: "m1", messages: [{ role: "user", content: [{ type: "text", text: "a" }, image] }] });
+    const url = (address: string, type = "image_url") => ({ type, [type]: { url: address } });
+    for (const part of [url("http://192.168.1.1/"), url("file:///etc/passwd"), url("data:image/png,http://x"), url("data:image/png;base64,AA==", "video_url"), { type: "file", file: { file_data: "x" } }, { type: "image_url", image_url: "http://x" }, "text", null]) expect(say(part), JSON.stringify(part)).toContain("BRT: a message has content");
+    for (const messages of [undefined, {}, "x"]) expect(body({ model: "m1", messages })).toContain("no list of messages");
+    expect(body({ model: "m1", messages: [{ role: "user", content: { url: "http://x" } }] })).toContain("BRT: a message has content");
+  });
+
+  it("does not parse what is too deep or has too many values, and takes a conversation that fills a large context", () => {
+    for (const messages of [`${"[".repeat(1e5)}${"]".repeat(1e5)}`, `[${"{},".repeat(1e6)}{}]`, `[{"a":"\\\\"${",1".repeat(1e6)}}]`]) expect(body(`{"model":"m1","messages":${messages}}`)).toContain("too many values");
+    const turn = [{ role: "assistant", content: null, tool_calls: [{ id: "c", type: "function", function: { name: "read", arguments: '{"path":"a,[{"}' } }] }, { role: "tool", tool_call_id: "c", content: '[{",'.repeat(40) }];
+    const messages = Array.from({ length: 6000 }, () => turn).flat();
+    expect(JSON.parse(body({ model: "m1", messages }).toString())).toEqual({ model: "m1", messages });
   });
 
   it("computes the cost from the tokens, and does not believe a usage that cannot be true", () => {

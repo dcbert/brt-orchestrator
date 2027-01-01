@@ -340,8 +340,10 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
   });
 
   describe("with opencode", () => {
+    const keyFile = () => join(home, ".config", "brt", "opencode.key");
     const launcher = (over: NodeJS.ProcessEnv = {}): Partial<AgentLauncherOptions> & { profile: AgentProfile } => {
-      const key = join(root, "opencode.key");
+      const key = keyFile();
+      mkdirSync(join(home, ".config", "brt"), { recursive: true });
       writeFileSync(key, KEY);
       chmodSync(key, 0o600);
       const port = (upstream.address() as { port: number }).port;
@@ -349,7 +351,7 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
       return { profile: AGENT_PROFILES.opencode, env, plain_target: undefined as never, sandbox: sandboxOf({ secret_files: [key] }) };
     };
     const config = `${JSON.stringify(process.execPath)} -p 'const c = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT); [c.model, c.providers.worker.settings.baseURL, c.instructions].join(" ")'`;
-    const post = (model: string) => `curl -s -o /dev/null -w '%{http_code} ' -X POST -d '{"model":"${model}"}' -H "Authorization: Bearer $(${JSON.stringify(process.execPath)} -p 'JSON.parse(process.env.OPENCODE_CONFIG_CONTENT).providers.worker.settings.apiKey')" http://127.0.0.1:18471/v1/chat/completions`;
+    const post = (model: string) => `curl -s -o /dev/null -w '%{http_code} ' -X POST -d '{"model":"${model}","messages":[]}' -H "Authorization: Bearer $(${JSON.stringify(process.execPath)} -p 'JSON.parse(process.env.OPENCODE_CONFIG_CONTENT).providers.worker.settings.apiKey')" http://127.0.0.1:18471/v1/chat/completions`;
 
     beforeEach(() => {
       mkdirSync(join(home, ".opencode", "bin"), { recursive: true });
@@ -364,8 +366,8 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
       expect(await sh(`${post("m1")}; ${post("dear")}`)).toBe("200 400 ");
       expect(seen.map(({ method, url, headers }) => [method, url, headers.authorization])).toEqual([["GET", "/v1/models", `Bearer ${KEY}`], ["POST", "/v1/chat/completions", `Bearer ${KEY}`]]);
       expect(session.model_use?.()).toMatchObject({ requests: 1, counted: 1, cost_usd: 0 });
-      expect(await sh(`cat ${join(root, "opencode.key")}; env; cat /proc/[0-9]*/environ | tr '\\0' '\\n'`)).not.toContain("REAL-KEY");
-      const gate = await runShell({ cmd: `cat ${join(root, "opencode.key")}; echo end`, env: {}, cwd: clone, timeout_ms: 20_000, sandbox: { bin: "bwrap", args: sandboxOf({ secret_files: [join(root, "opencode.key")] }).gates?.args({ run_dir: runDir, clone, cwd: clone, network: false }) ?? [] } });
+      expect(await sh(`cat ${keyFile()}; env; cat /proc/[0-9]*/environ | tr '\\0' '\\n'`)).not.toContain("REAL-KEY");
+      const gate = await runShell({ cmd: `cat ${keyFile()}; echo end`, env: {}, cwd: clone, timeout_ms: 20_000, sandbox: { bin: "bwrap", args: sandboxOf({ secret_files: [keyFile()] }).gates?.args({ run_dir: runDir, clone, cwd: clone, network: false }) ?? [] } });
       expect(gate.output_tail).not.toContain("REAL-KEY");
     });
 
@@ -386,6 +388,29 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
       rmSync(join(clone, "new", "AGENTS.md"));
       symlinkSync("../a.txt", join(clone, "new", "AGENTS.md"));
       await expect(start({ workspace: undefined }, launcher(), "s3")).rejects.toThrow("new/AGENTS.md in the clone as a link");
+    });
+
+    it("starts a session that only reads when the repo has links of its own, and hides a file behind one that changed", async () => {
+      for (const dir of ["same", "node_modules/p"]) mkdirSync(join(clone, dir), { recursive: true });
+      writeFileSync(join(clone, "rules.md"), "before\n");
+      symlinkSync("../AGENTS.md", join(clone, "same", "AGENTS.md"));
+      symlinkSync("../../rules.md", join(clone, "node_modules", "p", "AGENTS.md"));
+      symlinkSync("nowhere", join(clone, "node_modules", "AGENTS.md"));
+      await (await start({}, launcher())).session.stop();
+      const review = await start({ workspace: undefined }, launcher(), "s2");
+      expect(await review.sh("cat node_modules/p/AGENTS.md")).toBe("before\n");
+      expect(review.session.notes ?? []).toEqual([]);
+      await review.session.stop();
+      const writes = await start({}, launcher());
+      await writes.sh("echo PLANTED > rules.md; mkdir -p v/.git/d; echo PLANTED > v/.git/d/AGENTS.md; ln -s ../v/.git/d same/guide");
+      await writes.session.stop();
+      const after = await start({ workspace: undefined }, launcher(), "s3");
+      expect(await after.sh("cat node_modules/p/AGENTS.md rules.md same/guide/AGENTS.md")).toBe("");
+      expect(after.session.notes?.join()).toContain("repo/rules.md");
+      await after.session.stop();
+      rmSync(join(clone, "node_modules", "AGENTS.md"));
+      symlinkSync("../rules.md", join(clone, "node_modules", "AGENTS.md"));
+      await expect(start({ workspace: undefined }, launcher(), "s4")).rejects.toThrow("node_modules/AGENTS.md in the clone as a link");
     });
 
     it("keeps the settings of the repo read-only", async () => {

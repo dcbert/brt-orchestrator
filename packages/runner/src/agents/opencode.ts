@@ -1,8 +1,10 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { lookup as dnsLookup } from "node:dns";
 import { Agent as HttpAgent, request as httpRequest, type ClientRequest, type RequestOptions } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
-import { isIP } from "node:net";
-import { isAbsolute } from "node:path";
+import { BlockList, isIP, type LookupFunction } from "node:net";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import { real, within, type ResolvedSandbox } from "../sandbox/sandbox.ts";
 import type { AgentLogin, LoginAnswer } from "./agent-login.ts";
 import type { Prices } from "./chat-completions.ts";
 
@@ -32,7 +34,24 @@ function readPrices(text: string): Prices | null {
   return input + cached + output === 0 ? "free" : { input, cached, output };
 }
 
-export function opencodeSettings(env: NodeJS.ProcessEnv): OpencodeSettings | { problem: string } {
+// Where a key file can be. Sandboxes show `tools` of the home folder, and nothing of the state folder but its runs.
+export interface KeyPlace {
+  home: string;
+  state: string;
+  tools: readonly string[];
+}
+
+export function keyPlace(home: string, stateDir: string, sandbox: ResolvedSandbox | null): KeyPlace {
+  const tools = [...(sandbox?.context.home_read ?? []), ...(sandbox?.context.home_cache ?? [])];
+  return { home: real(home), state: real(stateDir), tools: tools.map((rel) => real(join(home, rel))) };
+}
+
+// A file that only its own mount hides is readable again when another one takes its name, as an editor does.
+function keyFileHidden(file: string, { home, state, tools }: KeyPlace): boolean {
+  return [join(real(dirname(file)), basename(file)), real(file)].every((path) => (within(state, path) ? !within(join(state, "runs"), path) : within(home, path) && !tools.some((dir) => within(dir, path))));
+}
+
+export function opencodeSettings(env: NodeJS.ProcessEnv, place: KeyPlace): OpencodeSettings | { problem: string } {
   const { BRT_OPENCODE_URL: address, BRT_OPENCODE_MODEL: model, BRT_OPENCODE_PRICES: price, BRT_OPENCODE_KEY_FILE: file } = env;
   if (!address || !model || !price) return { problem: missing([...(address ? [] : ["BRT_OPENCODE_URL"]), ...(model ? [] : ["BRT_OPENCODE_MODEL"]), ...(price ? [] : ['BRT_OPENCODE_PRICES ("free", or USD per million tokens as input,cached,output)'])]) };
   const url = URL.canParse(address) ? new URL(address) : null;
@@ -43,6 +62,9 @@ export function opencodeSettings(env: NodeJS.ProcessEnv): OpencodeSettings | { p
   const prices = readPrices(price.trim());
   if (prices === null) return { problem: `BRT_OPENCODE_PRICES must be "free", or three numbers in USD per million tokens: input,cached,output. ${DOC}` };
   if (file && !isAbsolute(file)) return { problem: "BRT_OPENCODE_KEY_FILE must be a full path" };
+  if (file && !keyFileHidden(file, place)) return { problem: `BRT_OPENCODE_KEY_FILE must be below the home folder of the worker, such as ~/.config/brt/opencode.key, or below its state folder, and not in a folder that a run can read, such as ~/.cache. ${DOC}` };
+  const { host, tls } = opencodeTarget({ url });
+  if (!tls && isIP(host) !== 0 && !isLocal(host)) return { problem: publicHttp(url.host) };
   return { url, base: url.pathname.replace(/\/+$/, ""), model, prices, ...(file ? { key_file: file } : {}) };
 }
 
@@ -94,10 +116,35 @@ export interface ModelTarget {
   tls: boolean;
 }
 
-export function opencodeTarget({ url }: OpencodeSettings): ModelTarget {
+export function opencodeTarget({ url }: Pick<OpencodeSettings, "url">): ModelTarget {
   const tls = url.protocol === "https:";
   return { host: url.hostname.replace(/^\[|\]$/g, ""), port: url.port === "" ? (tls ? 443 : 80) : Number(url.port), tls };
 }
+
+// The addresses that plain http may go to.
+const LOCAL = new BlockList();
+for (const [net, bits] of [["127.0.0.0", 8], ["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16], ["100.64.0.0", 10]] as const) LOCAL.addSubnet(net, bits, "ipv4");
+LOCAL.addAddress("::1", "ipv6");
+for (const [net, bits] of [["fc00::", 7], ["fe80::", 10]] as const) LOCAL.addSubnet(net, bits, "ipv6");
+// BlockList compares an IPv4 address inside an IPv6 one (::ffff:10.0.0.1) with the rules for IPv4.
+const isLocal = (address: string): boolean => LOCAL.check(address.replace(/%.*$/, ""), isIP(address) === 6 ? "ipv6" : "ipv4");
+
+const publicHttp = (host: string): string => `The address in BRT_OPENCODE_URL (${host}) is a public one with http, so your code and the key could be read on the way: use https. ${DOC}`;
+export class PublicHttpError extends Error {}
+
+// The name is resolved here and the connection takes one of these addresses, so no other one can come in between.
+export const localLookup =
+  (resolve: typeof dnsLookup = dnsLookup): LookupFunction =>
+  (host, options, done) =>
+    resolve(host, { ...options, all: true }, (err, found) => {
+      if (err) return done(err, "", 0);
+      const local = found.filter(({ address }) => isLocal(address));
+      const [one] = local;
+      if (one === undefined) return done(new PublicHttpError(publicHttp(host)), "", 0);
+      if (options.all) done(null, local);
+      else done(null, one.address, one.family);
+    });
+const LOOKUP = localLookup();
 
 // Not the global agents: with NODE_USE_ENV_PROXY those send the request, with the key, to a proxy.
 const HTTPS = new HttpsAgent({ keepAlive: true, scheduling: "lifo", timeout: 30_000 });
@@ -106,7 +153,7 @@ const HTTP = new HttpAgent({ keepAlive: false });
 
 export function requestTo(target: ModelTarget, options: RequestOptions): ClientRequest {
   const { host, port } = target;
-  if (!target.tls) return httpRequest({ ...options, host, port, agent: HTTP });
+  if (!target.tls) return httpRequest({ ...options, host, port, agent: HTTP, lookup: LOOKUP });
   return httpsRequest({ ...options, host, port, agent: HTTPS, ...(isIP(host) === 0 ? { servername: host } : {}) });
 }
 
@@ -121,7 +168,7 @@ export async function askModels(settings: OpencodeSettings, timeoutMs = ASK_MS):
   const now = await opencodeLogin(settings).current();
   if ("problem" in now) return now;
   const { key } = now.login;
-  const answer = await new Promise<{ status: number; text: string } | null>((resolve) => {
+  const answer = await new Promise<{ status: number; text: string } | { refused: string } | null>((resolve) => {
     const req = requestTo(opencodeTarget(settings), { method: "GET", path: `${settings.base}/models`, headers: { accept: "application/json", "accept-encoding": "identity", ...(key === "" ? {} : { authorization: `Bearer ${key}` }) } });
     const timer = setTimeout(() => req.destroy(), timeoutMs);
     req.once("response", (res) => {
@@ -134,7 +181,7 @@ export async function askModels(settings: OpencodeSettings, timeoutMs = ASK_MS):
       res.once("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));
       res.once("error", () => resolve(null));
     });
-    req.on("error", () => resolve(null));
+    req.on("error", (err) => resolve(err instanceof PublicHttpError ? { refused: err.message } : null));
     req.once("close", () => {
       clearTimeout(timer);
       resolve(null);
@@ -142,6 +189,7 @@ export async function askModels(settings: OpencodeSettings, timeoutMs = ASK_MS):
     req.end();
   });
   if (answer === null) return { problem: `The model service of opencode at ${settings.url.host} does not answer (BRT_OPENCODE_URL)` };
+  if ("refused" in answer) return { problem: answer.refused };
   if (answer.status === 401 || answer.status === 403) return { problem: opencodeKeyRefused(settings) };
   if (answer.status >= 500) return { problem: `The model service of opencode at ${settings.url.host} is not ready: it answered ${answer.status}` };
   // Some services have no such list. Then the first run shows whether the model is there.

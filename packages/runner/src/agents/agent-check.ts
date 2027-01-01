@@ -3,7 +3,7 @@ import { accessSync, constants, mkdirSync, mkdtempSync, rmSync, statSync } from 
 import { delimiter, isAbsolute, join } from "node:path";
 import { AGENT_TITLES, type AgentName, type MachineAgent } from "@brt/protocol";
 import { real, type ResolvedSandbox } from "../sandbox/sandbox.ts";
-import { OPENCODE_QUIET_ENV, askModels, opencodeSettings } from "./opencode.ts";
+import { OPENCODE_QUIET_ENV, askModels, keyPlace, opencodeSettings } from "./opencode.ts";
 import { GROK_LOGIN_FILE, GROK_QUIET_ENV, grokLoginProblem, noGrokLogin, readGrokLogin } from "./agent-login.ts";
 
 // Which coding agents this worker has besides Claude, and whether they can start. Calls no model. Only opencode
@@ -78,8 +78,8 @@ const notReady: Readonly<Record<OtherAgent, (options: AgentCheckOptions) => Prom
     if (login === null) return noGrokLogin(env);
     return !login.renewable && login.expires_at !== undefined && login.expires_at <= Date.now() ? grokLoginProblem(env) : null;
   },
-  async opencode({ env, version_timeout_ms }) {
-    const settings = opencodeSettings(env);
+  async opencode({ env, home, state_dir, sandbox, version_timeout_ms }) {
+    const settings = opencodeSettings(env, keyPlace(home, state_dir, sandbox));
     if ("problem" in settings) return settings.problem;
     const facts = await askModels(settings, version_timeout_ms);
     return "problem" in facts ? facts.problem : null;

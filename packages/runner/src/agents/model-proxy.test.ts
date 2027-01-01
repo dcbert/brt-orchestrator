@@ -315,7 +315,7 @@ describe("the login proxy", () => {
           const req = request({ socketPath: socket, method: "POST", path: PATH, headers: { authorization: `Bearer ${TOKEN}` } }, (res) => {
             res.on("error", () => undefined).once("data", () => resolve(void req.destroy()));
           });
-          req.on("error", () => undefined).end(JSON.stringify({ model: "m1" }));
+          req.on("error", () => undefined).end(JSON.stringify({ model: "m1", messages: [] }));
         });
         if (free) await expect.poll(() => gone).toBe(true);
         else {
@@ -329,7 +329,7 @@ describe("the login proxy", () => {
     it("sends no login when the service has none, takes each 401 for a login that is refused, and is silent about known headers", async () => {
       await chat({ headers: { pass: ["accept"], fixed: {}, user: [], known: ["x-known"] } }, { current: async () => good(""), refused: async () => ({ problem: "set a key" }) });
       onRequest = (_req, res) => void res.writeHead(401).end();
-      const answer = await send("POST", PATH, { "x-known": "1", "x-other": "1" }, JSON.stringify({ model: "m1" }));
+      const answer = await send("POST", PATH, { "x-known": "1", "x-other": "1" }, JSON.stringify({ model: "m1", messages: [] }));
       expect(answer.status).toBe(401);
       expect(answer.text).toContain("set a key");
       expect(proxy.problem()).toBe("set a key");
@@ -386,6 +386,19 @@ describe("the login proxy", () => {
     expect(String(await new Promise((resolve) => answer.once("data", resolve)))).toBe("data: 1\n\n");
     answer.destroy();
     await expect.poll(() => gone).toBe(true);
+  });
+
+  it("takes the key out of an error text of the host, also when it is long", async () => {
+    await start();
+    onRequest = (_req, res) => void res.writeHead(400, { "x-note": KEY, "content-type": "text/plain" }).end(`no: Bearer ${KEY}, ü`);
+    const answer = await send("POST", "/v1/responses", {}, "x");
+    expect(answer).toMatchObject({ status: 400, text: "no: Bearer [the key], ü", headers: { "content-type": "text/plain" } });
+    expect(answer.headers).not.toHaveProperty("x-note");
+    onRequest = (_req, res) => void res.writeHead(500).end(`${"x".repeat(64 * 1024 - 20)}${KEY}${"y".repeat(1e6)}`);
+    const long = await send("POST", "/v1/responses", {}, "x");
+    expect(long.status).toBe(500);
+    expect(long.text).not.toContain("real-");
+    expect(long.text.length).toBeGreaterThan(60_000);
   });
 
   it("does not follow or pass on a redirect", async () => {

@@ -73,12 +73,12 @@ opencode asks one model of one service, which you set for the worker. The servic
 
 | Variable of the worker | Value |
 |---|---|
-| `BRT_OPENCODE_URL` | The address up to the part before `/chat/completions`, such as `http://127.0.0.1:8080/v1`. A private or local address is fine, since you choose it. Use `https` for every service that is not on your own network: with `http` your code and the key can be read on the way |
+| `BRT_OPENCODE_URL` | The address up to the part before `/chat/completions`, such as `http://127.0.0.1:8080/v1`. `http` works only for this machine and private networks, also Tailscale: with `http` to a public address your code and the key could be read on the way, so the runner refuses it. Use `https` there |
 | `BRT_OPENCODE_MODEL` | The name of the model, as the service lists it |
 | `BRT_OPENCODE_PRICES` | `free`, or three prices in USD per million tokens: `input,cached,output`, such as `2.5,0.25,10` |
-| `BRT_OPENCODE_KEY_FILE` | Only when the service wants a key: the full path of a file that holds just the key, with mode 600 |
+| `BRT_OPENCODE_KEY_FILE` | Only when the service wants a key: the full path of a file that holds just the key, with mode 600. It must be below the home folder of the worker or its state folder, which no run can see, and not in a folder that runs can read, such as `~/.cache` or the run folders |
 
-**Look up the prices yourself and keep them up to date.** The service does not tell the cost of an answer, so the runner computes it from the tokens and these prices. A wrong price makes the cost limit wrong. With `free` every run costs $0 and the limit never stops one.
+**Look up the prices yourself and keep them up to date.** The service does not tell the cost of an answer, so the runner computes it from the tokens and these prices. **A wrong price makes the cost limit wrong:** with a price that is ten times too low, a run can spend ten times its limit. BRT cannot notice that. With `free` every run costs $0 and the limit never stops one.
 
 **In a Docker worker**, in `.env` next to `compose.yaml`:
 
@@ -98,7 +98,7 @@ docker compose run --rm --no-deps worker setup
 docker compose up -d
 ```
 
-Inside a container `127.0.0.1` is the container itself. Give the address of the machine in your network, and let the service listen there. The image shows more in `docker image ls`: the program alone has about 0.3 GB. An image with opencode was not built and tried yet.
+Inside a container `127.0.0.1` is the container itself. Give the address of the machine in your network, and let the service listen there. The image gets larger: opencode adds about 0.3 GB, and with Grok Build too it has 2.02 GB in `docker image ls` (measured on amd64). In that image the check of the worker found opencode 2.7.0 ready; a whole run was tried only in a worker without Docker. An image for arm64 was not built.
 
 **In a worker without Docker**, put the variables in the env file of the worker, install the program and restart the worker:
 
@@ -136,5 +136,6 @@ For opencode:
 - **After an interrupt** the runner ends the request to a `free` model, so that the model has time for your next message. An answer that costs money is read to its end, to know its cost. A service that answers one request at a time then lets your next message wait.
 - **A service that fails** is asked five times in a row, in about half a minute. Then the turn ends with an error.
 - **The size of the context** comes from the list of models, when the service tells it there. Without it opencode does not know when to shorten a long conversation, and asks for answers of at most 32,000 tokens, which a service with a lower limit can refuse.
-- **A change that adds or changes an `AGENTS.md` below the top folder**, or a new `.opencode`, `opencode.json` or `opencode.jsonc`: the review does not load it. The log of the run names it.
+- **Images** that opencode reads go to the service inside the request. BRT refuses a request with the address of an image or a video, since the service would load that address itself.
+- **A change that adds or changes an `AGENTS.md` below the top folder**, or a new `.opencode`, `opencode.json` or `opencode.jsonc`: the review does not load it. The log of the run names it. When the change makes such a file as a link, the review does not start. Links that the repo had before are fine.
 - **Your prompts and code go to the service that you set.**

@@ -48,6 +48,8 @@ const MAX_TURN_USD = 1e6;
 export const MAX_OPEN_TOOLS = 1_000;
 const MAX_TOOL_ID = 200;
 const MAX_INPUT_DEPTH = 200;
+// Of a call that did not start. A larger one starts at once.
+const MAX_HELD_INPUT = 100_000;
 const CUT_MESSAGE = "\n[brt runner: the rest of this message is dropped, it is too long]";
 const NO_USAGE: Usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 };
 
@@ -126,6 +128,8 @@ export function toolUpdate(update: Fields): { id: string; done: boolean; shell: 
 interface ToolCall {
   name: string;
   started: boolean;
+  // JSON of the last input that said something, until the call starts.
+  input?: string;
   output: string;
 }
 
@@ -249,10 +253,14 @@ export class AcpMapper implements EventMapper {
     const events: Event[] = [];
     // Some agents announce a call first and give its input with a later update.
     const input = fields(update.rawInput);
+    const given = Object.keys(input).length > 0;
+    const deep = given && tooDeep(input);
+    if (given && !deep && !call.started) call.input = JSON.stringify(input);
     // opencode gives a part of the input, such as the folder, while the call is still pending.
-    if (!call.started && ((Object.keys(input).length > 0 && update.status !== "pending") || done || update.status === "in_progress")) {
+    if (!call.started && (deep || (given && (update.status !== "pending" || (call.input?.length ?? 0) > MAX_HELD_INPUT)) || done || update.status === "in_progress")) {
       call.started = true;
-      events.push(...this.flushText(), { type: "tool.started", tool_use_id: id, name: call.name, input: tooDeep(input) ? "[brt runner: this input is nested too deep]" : input });
+      events.push(...this.flushText(), { type: "tool.started", tool_use_id: id, name: call.name, input: deep ? "[brt runner: this input is nested too deep]" : given ? input : call.input === undefined ? {} : JSON.parse(call.input) });
+      delete call.input;
     }
     // Before the call runs, Grok puts the description of the command in the content.
     if (update.content !== undefined && (done || update.status === "in_progress")) call.output = copied(contentText(update.content).slice(0, MAX_TOOL_OUTPUT + 1));

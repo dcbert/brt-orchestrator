@@ -24,6 +24,16 @@ it("waits for the input of a call that is announced without it, and names a chan
   ]);
 });
 
+it.each(["grok", "opencode"] as const)("keeps the last input of a call that waits, when %s does not repeat it", (agent) => {
+  const call = { toolCallId: "c1", title: "shell" };
+  const waits = (rawInput?: object) => update({ sessionUpdate: "tool_call_update", ...call, status: "pending", rawInput });
+  const done = update({ sessionUpdate: "tool_call_update", ...call, status: "completed", rawOutput: "x" });
+  const inputs = (...messages: Parameters<typeof events>[1][]) => events(new AcpMapper(agent), ...messages).flatMap((event) => (event.type === "tool.started" ? [event.input] : []));
+  expect(inputs(waits({ command: "l" }), waits({ command: "ls" }), waits({}), waits(), done)).toEqual([{ command: "ls" }]);
+  expect(inputs(waits(), done)).toEqual([{}]);
+  expect(inputs(waits({ command: "x".repeat(200_000) }), done)).toHaveLength(1);
+});
+
 it("cuts a long output and marks a call that failed", () => {
   const mapper = new AcpMapper("grok");
   const [, finished] = events(mapper, update({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed", content: [{ type: "content", content: { type: "text", text: "x".repeat(30_000) } }] }));
