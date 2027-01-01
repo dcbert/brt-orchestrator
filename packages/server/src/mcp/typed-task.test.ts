@@ -19,11 +19,11 @@ async function starter(runs_per_hour = 20) {
 }
 
 describe("start_run with a typed task", () => {
-  it.each(["claude", "grok"] as const)("starts it with %s, marked as started through MCP, within the cost limit of the token", async (agent) => {
+  it.each(["claude", "grok", "opencode"] as const)("starts it with %s, marked as started through MCP, within the cost limit of the token", async (agent) => {
     const { start, store, url, token } = await starter();
     const made = await start({ ...typed, agent });
     expect(made.data).toMatchObject({ state: "queued", agent, cost_limit_usd: 2, evaluate_link: expect.stringContaining("tab=evaluate"), next: expect.stringContaining("patch file") });
-    expect(store.getRun(made.data.run_id)).toMatchObject({ task: TASK, started_through: "mcp", started_by: { user: "ana" }, limits: { max_cost_usd: 2 }, ...(agent === "grok" ? { agent } : {}) });
+    expect(store.getRun(made.data.run_id)).toMatchObject({ task: TASK, started_through: "mcp", started_by: { user: "ana" }, limits: { max_cost_usd: 2 }, ...(agent === "claude" ? {} : { agent }) });
     const got = await callTool(url, token, "get_run", { run_id: made.data.run_id });
     expect(got.data).toMatchObject({ agent, typed_task: true, untrusted_text: { ticket_title: TASK.title } });
     expect(got.data).not.toHaveProperty("ticket");
@@ -128,7 +128,7 @@ it("list_targets names the local repos and what each agent can run, and no tool 
   expect(data).toMatchObject({
     repos: ["brt-sample", "solar"],
     local_repos: ["brt-sample"],
-    agents: [{ id: "claude", can_run: ["ticket", "task", "prompt"], machines_ready: 1 }, { id: "grok", can_run: ["task"], machines_ready: 1 }],
+    agents: [{ id: "claude", can_run: ["ticket", "task", "prompt"], machines_ready: 1 }, { id: "grok", can_run: ["task"], machines_ready: 1 }, { id: "opencode", can_run: ["task"], machines_ready: 0 }],
   });
   const { tools } = (await rpc(url, token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).body.result;
   expect(tools.map((t: { name: string }) => t.name).sort()).toEqual(["get_run", "list_runs", "list_targets", "start_run"]);

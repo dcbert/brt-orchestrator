@@ -15,6 +15,10 @@ export interface AgentProfile {
   auth_method?: string;
   // The agent says the cost of each turn, so a cost of zero for a turn with work of the model is not believed.
   reports_cost?: true;
+  // The agent does not say when an answer of the model ends, so max_turns counts the requests that the login proxy saw.
+  calls_from_proxy?: true;
+  // What it puts before the name of a model.
+  model_prefix?: string;
   // Instruction files and folders that it loads from the root of the clone, besides those that are guarded for every agent.
   instructions?: readonly string[];
 }
@@ -57,6 +61,10 @@ export interface ModelUse {
   cost_usd: number;
   // The highest cost of one answer.
   dearest_usd: number;
+  // The proxy computes the cost itself, from prices that the owner of the worker gave. So a cost of zero is a cost.
+  computed?: true;
+  // A part of input_tokens.
+  cached_tokens?: number;
 }
 
 // Rejects with a text for the person when the agent cannot start: no program, no login, no sandbox.

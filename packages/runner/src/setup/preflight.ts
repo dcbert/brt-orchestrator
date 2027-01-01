@@ -450,7 +450,7 @@ export async function runPreflight(options: PreflightOptions): Promise<LocalPref
   return { finished_at: new Date().toISOString(), duration_ms: Date.now() - started, checks };
 }
 
-const LABELS: Record<string, string> = { claude_code: "Claude Code", agent_grok: "Grok Build", agents: "coding agents", git_version: "git version", git_identity: "git identity", tracker: "tracker", repos: "REPOS", checkout: "checkout", fetch: "fetch", origin_head: "origin/HEAD", gates: "gates", checks_read: "PR checks", content: "files" };
+const LABELS: Record<string, string> = { claude_code: "Claude Code", agent_grok: "Grok Build", agent_opencode: "opencode", agents: "coding agents", git_version: "git version", git_identity: "git identity", tracker: "tracker", repos: "REPOS", checkout: "checkout", fetch: "fetch", origin_head: "origin/HEAD", gates: "gates", checks_read: "PR checks", content: "files" };
 
 // Plain text for a terminal.
 export function formatPreflight(preflight: LocalPreflight): string {

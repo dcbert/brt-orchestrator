@@ -43,6 +43,10 @@ const BY_NAME: Readonly<Record<string, ActivityClass>> = {
   search_replace: "edit",
   write: "edit",
   write_file: "edit",
+  // opencode, which also has grep, glob and write
+  read: "read",
+  shell: "shell",
+  edit: "edit",
   spawn_subagent: "agent",
   web_fetch: "web",
   web_search: "web",

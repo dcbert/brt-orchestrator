@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -66,6 +67,22 @@ describe("the coding agents of a worker", () => {
     program("sleep 5");
     expect((await problem())?.problem).toContain("gave no answer to --version");
     expect(agentChecks(await check({ BRT_GROK_BIN: "/nowhere" }))).toMatchObject([{ id: "agent_grok", status: "warn" }]);
+  });
+
+  it("is ready with opencode when its model service answers and has the model, and says what to set before", async () => {
+    program('[ -n "$OPENCODE_DISABLE_AUTOUPDATER$OPENCODE_DISABLE_AUTOUPDATE" ] && echo 2.7.0', join(home, ".opencode", "bin", "opencode"));
+    expect(await check()).toEqual([{ name: "opencode", version: "2.7.0", ready: false, problem: expect.stringContaining("set BRT_OPENCODE_URL, BRT_OPENCODE_MODEL, BRT_OPENCODE_PRICES") }]);
+    const server = createServer((_req, res) => void res.end('{"data":[{"id":"m1"}]}'));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const env = { BRT_OPENCODE_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`, BRT_OPENCODE_MODEL: "m1", BRT_OPENCODE_PRICES: "free" };
+      expect(await check(env)).toEqual([{ name: "opencode", version: "2.7.0", ready: true }]);
+      expect((await check({ ...env, BRT_OPENCODE_MODEL: "m2" }))[0]?.problem).toContain('has no model "m2"');
+      expect((await check(env, { ...sandbox, gates: null }))[0]?.problem).toContain("runs only in the gate sandbox");
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
   });
 
   it("finds the program by its variable, then on PATH, then where its installer puts it, never in a relative folder", () => {

@@ -74,6 +74,16 @@ describe("the agent in the New run form", () => {
     expect(hint()).not.toContain("can only do");
   });
 
+  it("names only the agents that a machine has, and shows the button for a typed task once", () => {
+    page([ready]);
+    expect(option("opencode")).toBeUndefined();
+    cleanup();
+    page([box({ agents: [claude, grok, { name: "opencode", version: "2.7.0", ready: true }] })]);
+    expect(hint()).toContain("opencode can only do typed tasks for now.");
+    fireEvent.click(screen.getByRole("button", { name: "Type the task" }));
+    expect(option("opencode")?.disabled).toBe(false);
+  });
+
   it("sends the agent that the person chose", async () => {
     page([ready]);
     typeTask();

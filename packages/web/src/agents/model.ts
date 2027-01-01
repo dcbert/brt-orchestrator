@@ -32,14 +32,15 @@ export interface AgentChoice {
 
 export function agentChoice({ machines, preferred, chosen, run }: { machines: readonly Machine[]; preferred: AgentName | undefined; chosen: AgentName | null; run: AgentRun }): AgentChoice {
   const agent = agentForRun(chosen ?? undefined, preferred, run);
-  const known: readonly string[] = AGENT_NAMES;
+  // An agent that nobody installed would only be one more line that cannot be chosen.
+  const names = AGENT_NAMES.filter((name) => [DEFAULT_AGENT, preferred, chosen].includes(name) || machines.some((m) => m.agents?.some((one) => one.name === name)));
   return {
-    shown: [preferred, chosen].some((one) => (one ?? DEFAULT_AGENT) !== DEFAULT_AGENT) || machines.some((m) => m.agents?.some((one) => one.name !== DEFAULT_AGENT && known.includes(one.name))),
+    shown: names.some((name) => name !== DEFAULT_AGENT),
     agent,
     fallback: agentForRun(undefined, preferred, run),
     refused: chosen === null ? null : agentRefusal(chosen, run),
     passed: chosen !== null || preferred === undefined ? null : agentRefusal(preferred, run),
     waits: notReadyText(agent, machines),
-    options: AGENT_NAMES.map((name) => ({ name, off: agentRefusal(name, run) ?? notReadyText(name, machines) })),
+    options: names.map((name) => ({ name, off: agentRefusal(name, run) ?? notReadyText(name, machines) })),
   };
 }

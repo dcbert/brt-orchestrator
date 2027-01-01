@@ -56,6 +56,8 @@ const str = (value: unknown): string | undefined => (typeof value === "string" ?
 const count = (value: unknown): number | undefined => (typeof value === "number" && value >= 0 && Number.isSafeInteger(Math.trunc(value)) ? Math.trunc(value) : undefined);
 const plus = (a: number, b: number): number => Math.min(a + b, Number.MAX_SAFE_INTEGER);
 
+// The field of ACP itself, which opencode fills. Its cached tokens are not in its input, and its thoughts not in its output.
+const ownUsage = (turn: AcpTurn): Fields => fields(turn.result?.usage);
 const reportedUsage = (turn: AcpTurn): Fields => fields(fields(turn.result?._meta).usage);
 
 export interface TurnCost {
@@ -76,6 +78,7 @@ export function turnCost(turn: AcpTurn): TurnCost {
   const use = turn.model_use;
   const asked = (use?.requests ?? 0) > 0;
   const whole = use === undefined || use.counted >= use.requests;
+  if (use?.computed === true && whole) return { usd: use.cost_usd, known: true };
   const usd = Math.max(said ?? 0, use?.cost_usd ?? 0);
   if (usd > 0) return { usd, known: whole };
   if (use !== undefined && !asked) return { usd: 0, known: true };
@@ -240,13 +243,14 @@ export class AcpMapper implements EventMapper {
     let call = this.tools.get(id);
     if (call === undefined) {
       if (this.tools.size >= MAX_OPEN_TOOLS) return [];
-      call = { name: copied((str(fields(fields(update._meta)["x.ai/tool"]).name) ?? str(update.kind) ?? str(update.title) ?? "unknown").slice(0, 200)), started: false, output: "" };
+      call = { name: copied((str(fields(fields(update._meta)["x.ai/tool"]).name) ?? str(update.name) ?? str(update.kind) ?? str(update.title) ?? "unknown").slice(0, 200)), started: false, output: "" };
       this.tools.set(id, call);
     }
     const events: Event[] = [];
     // Some agents announce a call first and give its input with a later update.
     const input = fields(update.rawInput);
-    if (!call.started && (Object.keys(input).length > 0 || done || update.status === "in_progress")) {
+    // opencode gives a part of the input, such as the folder, while the call is still pending.
+    if (!call.started && ((Object.keys(input).length > 0 && update.status !== "pending") || done || update.status === "in_progress")) {
       call.started = true;
       events.push(...this.flushText(), { type: "tool.started", tool_use_id: id, name: call.name, input: tooDeep(input) ? "[brt runner: this input is nested too deep]" : input });
     }
@@ -255,9 +259,12 @@ export class AcpMapper implements EventMapper {
     if (!done) return events;
     this.tools.delete(id);
     const raw = fields(update.rawOutput);
-    const exit = typeof raw.exit_code === "number" && raw.exit_code !== 0 ? raw.exit_code : null;
+    const code = raw.exit_code;
+    const exit = typeof code === "number" && code !== 0 ? code : null;
+    // opencode says the code in the text too.
+    const ownExit = fields(raw.metadata).exit;
     const text = call.output || (str(update.rawOutput) ?? str(raw.output_for_prompt) ?? "");
-    events.push({ type: "tool.finished", tool_use_id: id, is_error: update.status === "failed" || exit !== null, ...toolOutputText(exit === null ? text : `Exit code ${exit}\n${text}`) });
+    events.push({ type: "tool.finished", tool_use_id: id, is_error: update.status === "failed" || exit !== null || (typeof ownExit === "number" && ownExit !== 0), ...toolOutputText(exit === null ? text : `Exit code ${exit}\n${text}`) });
     return events;
   }
 
@@ -265,6 +272,16 @@ export class AcpMapper implements EventMapper {
     const reported = reportedUsage(turn);
     const cost = costFields(turnCost(turn));
     const input = count(reported.inputTokens);
+    if (input === undefined && ownUsage(turn).inputTokens !== undefined) {
+      const own = ownUsage(turn);
+      return { input_tokens: count(own.inputTokens) ?? 0, output_tokens: plus(count(own.outputTokens) ?? 0, count(own.thoughtTokens) ?? 0), cache_read_tokens: count(own.cachedReadTokens) ?? 0, cache_creation_tokens: count(own.cachedWriteTokens) ?? 0, ...cost };
+    }
+    // A turn that ends with an error tells no tokens.
+    const use = turn.model_use;
+    if (input === undefined && this.calls === null && use?.computed === true) {
+      const cached = use.cached_tokens ?? 0;
+      return { input_tokens: use.input_tokens - cached, output_tokens: use.output_tokens, cache_read_tokens: cached, cache_creation_tokens: 0, ...cost };
+    }
     if (input === undefined) return { ...(this.calls ?? NO_USAGE), ...cost };
     const read = count(reported.cachedReadTokens) ?? 0;
     const created = count(reported.cacheCreationTokens) ?? 0;

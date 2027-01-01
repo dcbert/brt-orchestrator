@@ -3,15 +3,15 @@ import type { RunKind, RunMode } from "../models.ts";
 
 // The coding agents a run can use. A new one is added here, in the profiles of the runner and in the runner image.
 
-export const AGENT_NAMES = ["claude", "grok"] as const;
+export const AGENT_NAMES = ["claude", "grok", "opencode"] as const;
 export const AgentName = z.enum(AGENT_NAMES);
 export type AgentName = z.infer<typeof AgentName>;
 
 // The agent of a run that names none, and of every run stored before the field existed.
 export const DEFAULT_AGENT: AgentName = "claude";
 
-export const AGENT_TITLES: Readonly<Record<AgentName, string>> = { claude: "Claude", grok: "Grok Build" };
-export const EXPERIMENTAL_AGENTS: readonly AgentName[] = ["grok"];
+export const AGENT_TITLES: Readonly<Record<AgentName, string>> = { claude: "Claude", grok: "Grok Build", opencode: "opencode" };
+export const EXPERIMENTAL_AGENTS: readonly AgentName[] = ["grok", "opencode"];
 
 // An agent of a worker, as its runner says it in the hello. The name is free text: a newer runner can have an agent that
 // this server does not know, and its hello must still be read.

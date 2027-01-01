@@ -1,6 +1,6 @@
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { MAX_MESSAGE_TEXT } from "../hub/event-guard.ts";
 import { ACP_TURN, ACP_UPDATE, AcpMapper } from "./acp-mapper.ts";
 import { AGENT_PROFILES, agentSandboxNote, instructionPaths } from "./profiles.ts";
@@ -47,6 +47,44 @@ it("starts Grok without questions, without a shared process and with the address
   expect(grok.args({ model: "grok-4.6" })).toEqual(["agent", "--model", "grok-4.6", "--always-approve", "--no-leader", "stdio"]);
   expect(grok.args({ model: undefined })).not.toContain("--model");
   for (const url of ["http://127.0.0.1:81", "http://127.0.0.1:81/", "http://127.0.0.1:81/v1"]) expect(grok.env(url).GROK_CLI_CHAT_PROXY_BASE_URL).toBe("http://127.0.0.1:81/v1");
+});
+
+describe("opencode 2.7.0", () => {
+  const call = { sessionUpdate: "tool_call_update", toolCallId: "c1", kind: "execute" };
+  const use = { requests: 2, counted: 2, open: 0, input_tokens: 200, cached_tokens: 80, output_tokens: 27, cost_usd: 0, dearest_usd: 0, computed: true as const };
+  const ended = (over: object) => events(new AcpMapper("opencode"), { type: ACP_TURN, sent: true, model_calls: 2, duration_ms: 1, result: { stopReason: "end_turn" }, model_use: use, ...over }).at(-1);
+
+  it("names a tool as the agent does, waits for its whole input, and reads the exit code", () => {
+    const list = events(
+      new AcpMapper("opencode"),
+      update({ sessionUpdate: "tool_call", toolCallId: "c1", name: "shell", title: "shell", kind: "execute", status: "pending", rawInput: { cwd: "/w" } }),
+      update({ ...call, status: "in_progress", title: "exit 3", rawInput: { command: "exit 3", cwd: "/w" } }),
+      update({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", content: [{ type: "content", content: { type: "text", text: "Exit code: 3" } }], rawOutput: { metadata: { exit: 3 } } }),
+    );
+    expect(list).toEqual([
+      { type: "tool.started", tool_use_id: "c1", name: "shell", input: { command: "exit 3", cwd: "/w" } },
+      { type: "tool.finished", tool_use_id: "c1", is_error: true, output: "Exit code: 3", truncated: false },
+    ]);
+  });
+
+  it("adds the thoughts to the output, and believes a cost of zero that the proxy computed", () => {
+    const usage = { inputTokens: 120, outputTokens: 20, thoughtTokens: 7, cachedReadTokens: 80, totalTokens: 227 };
+    expect(ended({ result: { stopReason: "end_turn", usage } })).toMatchObject({ outcome: "success", usage: { input_tokens: 120, output_tokens: 27, cache_read_tokens: 80, cost_usd_estimate: 0 } });
+    expect(ended({ result: { stopReason: "end_turn", usage } })).not.toHaveProperty("usage.incomplete");
+  });
+
+  it("takes the tokens from the proxy when a turn ends with an error, and marks a cost that is not whole", () => {
+    expect(ended({ result: undefined, error: { code: 1, message: "x" } })).toMatchObject({ outcome: "error", usage: { input_tokens: 120, output_tokens: 27, cache_read_tokens: 80 } });
+    expect(ended({ model_use: { ...use, requests: 3, cost_usd: 0.2 } })).toMatchObject({ usage: { cost_usd_estimate: 0.2, incomplete: true } });
+    expect(ended({ model_use: { ...use, requests: 3 } })).toMatchObject({ usage: { incomplete: true } });
+  });
+
+  it("gets its configuration from the sandbox, and has no other instruction files than Claude", () => {
+    expect(AGENT_PROFILES.opencode.args({ model: "m" })).toEqual(["acp"]);
+    expect(instructionPaths("opencode")).toEqual(instructionPaths("claude"));
+    expect(agentSandboxNote({ agent: "opencode", write: true, network: true })).not.toContain(".grok");
+    expect(agentSandboxNote({ agent: "grok", write: true, network: true })).toContain("also in .grok/rules)");
+  });
 });
 
 it("does not read the rules of Cursor, and guards every other instruction file that Grok loads", () => {

@@ -53,6 +53,9 @@ export const DEFAULT_HOME_RO = [
 const OWN_HOME_SECRETS = [
   ".claude",
   ".grok",
+  ".config/opencode",
+  ".local/share/opencode",
+  ".local/state/opencode",
   ".config/gh",
   ".ssh",
   ".git-credentials",
@@ -463,6 +466,8 @@ export interface SandboxContext {
   home: string;
   state_dir: string;
   env_file: string | null;
+  // More files with a secret of the worker, such as the key of an agent.
+  secret_files?: string[];
   // Folders to hide as well: XDG_RUNTIME_DIR (sockets of ssh, gpg, D-Bus and podman agents), and the home
   // folder of the account when HOME names another one.
   hidden_dirs?: string[];
@@ -537,7 +542,7 @@ export function workerHiding(ctx: SandboxContext, shown: readonly string[]): Pic
       .map((rel) => join(home, rel))
       .filter((path) => existsSync(path))
       .map((path) => ({ path, dir: isDir(path) })),
-    hidden_files: [...new Set(["/run/docker.sock", "/var/run/docker.sock", ...(ctx.env_file ? [ctx.env_file] : []), ...database.files].filter((file) => existsSync(file)).map(real))],
+    hidden_files: [...new Set(["/run/docker.sock", "/var/run/docker.sock", ...(ctx.env_file ? [ctx.env_file] : []), ...(ctx.secret_files ?? []), ...database.files].filter((file) => existsSync(file)).map(real))],
     hidden_dirs: (ctx.hidden_dirs ?? []).filter((dir) => dir !== "" && isDir(dir)).map(real),
   };
 }
@@ -549,7 +554,7 @@ export function createGateSandbox(settings: SandboxSettings, ctx: SandboxContext
   const netSocket = settings.net !== "host" ? ctx.net_socket : undefined;
   const proxyFor = (runDir: string) => (netSocket === undefined ? undefined : { socket: ctx.net_socket_for?.(runDir) ?? netSocket, node: ctx.node ?? process.execPath, relays: settings.gate_allow?.relays ?? [] });
   const database = databaseHiding(ctx, [...settings.home_ro, ...settings.home_rw].map((rel) => join(home, rel)));
-  const alwaysHidden = [ctx.state_dir, database.dir ?? "", ...database.files, ...(ctx.workspace_dirs ?? []), ...(ctx.hidden_dirs ?? []), ...(ctx.env_file ? [ctx.env_file] : [])].filter((dir) => dir !== "").map(real);
+  const alwaysHidden = [ctx.state_dir, database.dir ?? "", ...database.files, ...(ctx.workspace_dirs ?? []), ...(ctx.hidden_dirs ?? []), ...(ctx.env_file ? [ctx.env_file] : []), ...(ctx.secret_files ?? [])].filter((dir) => dir !== "").map(real);
   return {
     bin,
     home,

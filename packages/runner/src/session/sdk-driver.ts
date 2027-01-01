@@ -276,6 +276,7 @@ export function sessionSandbox(options: StartSessionOptions, ctx: SandboxContext
   // The home folder as a whole, and the runtime folder with the sockets and keyrings of the desktop session.
   denyRead.push(home, ...(ctx.hidden_dirs ?? []).filter((dir) => dir !== ""));
   if (ctx.env_file) denyRead.push(ctx.env_file);
+  denyRead.push(...(ctx.secret_files ?? []));
   // A Docker secret stays mounted at /run/secrets for the life of the container, mode 0444. The gate sandbox
   // hides /run. The session sandbox does not, and an implement session may run any command. Deny the directory.
   denyRead.push("/run/secrets");
