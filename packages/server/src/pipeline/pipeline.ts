@@ -500,7 +500,7 @@ export function parseBlock<S extends z.ZodType>(schema: S, text: string | undefi
 
 const issueOf = (run: Run, facts: Facts): IssueText | undefined => {
   const t = subjectOf(run, facts);
-  return t === undefined ? undefined : { repo: t.repo, number: t.number, key: t.key, title: t.title, body: t.body, url: t.url };
+  return t === undefined ? undefined : { repo: t.repo, number: t.number, key: t.key, title: t.title, body: t.body, url: t.url, ...(run.task !== undefined && run.started_through === "mcp" ? { through_mcp: true } : {}) };
 };
 
 // The runner must have read the ticket the run names, else everything after works on another ticket.

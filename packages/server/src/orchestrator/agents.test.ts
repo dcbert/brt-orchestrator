@@ -232,14 +232,14 @@ it("PUT /api/settings keeps the default agent through a save and an older server
   const { token } = await makeToken(url, cookie, { name: "laptop", start: { runs_per_hour: 3, max_cost_usd: 2 } });
   const { agents } = (await callTool(url, token, "list_targets")).data;
   expect(agents).toEqual([
-    { id: "claude", name: "Claude", start_run: true, machines_ready: 0 },
-    { id: "grok", name: "Grok Build", default: true, experimental: true, start_run: false, machines_ready: 0 },
+    { id: "claude", name: "Claude", can_run: ["ticket", "task", "prompt"], machines_ready: 0 },
+    { id: "grok", name: "Grok Build", default: true, experimental: true, can_run: ["task"], machines_ready: 0 },
   ]);
   const start = (more: object) => callTool(url, token, "start_run", { kind: "ticket", repo: "solar", ticket_number: 1, ...more });
   expect(await start({ agent: "grok" })).toMatchObject({ isError: true, text: "Grok Build can only do typed tasks for now" });
   const made = await start({});
   expect(made.isError).toBe(false);
-  expect(made.data).not.toHaveProperty("agent");
+  expect(made.data.agent).toBe("claude");
 });
 
 it("counts the cost of an agent that says its tokens first and its cost at the end of a turn", () => {

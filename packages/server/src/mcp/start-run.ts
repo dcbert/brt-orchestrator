@@ -1,4 +1,4 @@
-import { AgentName, ChangeType, CreateRunRequest, PRESET_LIMITS, PROJECT_LIMITS, PickedRepos, RunMode, SETTINGS_LIMITS, TicketKey, WorkspaceName, findPreset, VERIFY_PRESET, defaultPresetOf, projectsHolding, type Run } from "@brt/protocol";
+import { AgentName, ChangeType, CreateRunRequest, DEFAULT_AGENT, MAX_TASK_TEXT, MAX_TASK_TITLE, PRESET_LIMITS, PROJECT_LIMITS, PickedRepos, RunMode, SETTINGS_LIMITS, TicketKey, WorkspaceName, findPreset, VERIFY_PRESET, defaultPresetOf, projectsHolding, type Run } from "@brt/protocol";
 import { z } from "zod";
 import { BY_SERVER, type AccessWho } from "../access/access-log.ts";
 import { mcpTokenRow } from "../access/mcp-tokens.ts";
@@ -22,6 +22,11 @@ const StartRunInput = z.strictObject(
     project: z.string().max(PROJECT_LIMITS.id).optional(),
     ticket_number: z.number().int().positive().optional(),
     ticket_key: TicketKey.optional(),
+    // TypedTask checks it again with the request. Its pattern is not for the schema of a tool: not every client reads \p.
+    task: z
+      .strictObject({ title: z.string().min(1).max(MAX_TASK_TITLE).describe("One line"), text: z.string().max(MAX_TASK_TEXT).optional() })
+      .optional()
+      .describe("Ticket runs, in place of ticket_number and ticket_key: a task in your own words, on one repo and not on a workspace. Nothing is pushed: after the approval a person downloads the change as a patch file"),
     change_type: ChangeType.optional(),
     instructions: z.string().optional().describe("Ticket runs: extra text for the agents"),
     prompt: z.string().max(SETTINGS_LIMITS.prompt).optional().describe("Prompt runs only. It ends with an answer: nothing is delivered and nothing is approved"),
@@ -29,7 +34,7 @@ const StartRunInput = z.strictObject(
     verify_gates: z.literal(true).optional(),
     preset: z.string().max(PRESET_LIMITS.name).optional().describe("A preset id of list_targets. Left out: the default preset of the project"),
     model: z.string().max(100).optional(),
-    agent: AgentName.optional().describe("An agent id of list_targets. Left out: the default agent when it can do this run, else claude. An agent that cannot do this kind of run is refused"),
+    agent: AgentName.optional().describe("An agent id of list_targets. Its can_run says for which runs. Left out: the default agent when it can do this run, else claude. An agent that cannot do this kind of run is refused"),
     plan: z.literal(true, { error: "plan can only be true: MCP cannot turn off a plan step" }).optional().describe("Ticket runs: a person approves a plan in the web page before any code is written"),
     limits: z.strictObject({ max_cost_usd: z.number().positive().optional(), max_turns: z.number().int().positive().optional(), max_wall_ms: z.number().int().positive().optional() }).optional(),
   },
@@ -73,10 +78,13 @@ export function startTool(context: ToolContext, token: string, row: McpTokenRow)
   const { orchestrator, base } = context;
   return mcpTool({
     name: "start_run",
-    description: `Start a ticket run (ticket_number or ticket_key) or a prompt run (prompt) on a repo or workspace of list_targets. It costs money: at most $${row.max_cost_usd} per run and ${row.runs_per_hour} runs per hour. It starts at once. Nothing of a ticket run is delivered until a person approves it in the web page. With plan true, a preset with a plan step, or a repo of a project whose default preset has one, a ticket run also waits for a person to approve a plan before it writes code; no tool can approve or answer it. A prompt run ends with an answer and has no approval. Returns at once with the run id and the link.`,
+    description: `Start a ticket run (ticket_number, ticket_key, or task for a task in your own words) or a prompt run (prompt) on a repo or workspace of list_targets. Give exactly one of these four. It costs money: at most $${row.max_cost_usd} per run and ${row.runs_per_hour} runs per hour. It starts at once. Nothing of a ticket run is delivered until a person approves it in the web page. With plan true, a preset with a plan step, or a repo of a project whose default preset has one, a ticket run also waits for a person to approve a plan before it writes code; no tool can approve or answer it. A prompt run ends with an answer and has no approval. Returns at once with the run id and the link.`,
     readOnly: false,
     input: StartRunInput,
     call: (input) => {
+      const subjects = [input.ticket_number, input.ticket_key, input.task, input.prompt].filter((given) => given !== undefined).length;
+      if (subjects > 1) throw new HttpError(400, "give exactly one of ticket_number, ticket_key, task and prompt");
+      if (input.task !== undefined && input.kind !== "ticket") throw new HttpError(400, "a task is for a run of the kind ticket");
       const settings = orchestrator.settings;
       const preset = input.preset !== undefined ? findPreset(input.preset, settings.presets) : projectDefaultPreset(settings, input);
       // A run that writes no code has no plan step.
@@ -94,13 +102,13 @@ export function startTool(context: ToolContext, token: string, row: McpTokenRow)
         link: runLink(base, run.id),
         ...(run.kind === "ticket" ? { evaluate_link: evaluateLink(base, run.id) } : {}),
         ...(run.preset === undefined ? {} : { preset: run.preset.id }),
-        ...(run.agent === undefined ? {} : { agent: run.agent }),
+        agent: run.agent ?? DEFAULT_AGENT,
         ...(run.plan === true ? { plan: true } : {}),
         cost_limit_usd: cost,
         runs_left_this_hour: Math.max(0, row.runs_per_hour - orchestrator.store.mcpStartsInLastHour(row.id)),
         next:
           run.kind === "ticket"
-            ? `The run has started. ${run.plan === true ? "A person approves a plan in the web page before any code is written. " : ""}Nothing is delivered until a person approves it in the web page. No tool can do it.`
+            ? `The run has started. ${run.plan === true ? "A person approves a plan in the web page before any code is written. " : ""}${run.task === undefined || run.mode === "verify" ? "Nothing is delivered until a person approves it in the web page." : "A person approves the change in the web page and downloads it there as a patch file. Nothing is pushed."} No tool can do it.`
             : "The run has started. A prompt run ends with an answer in the web page: nothing is delivered and there is nothing to approve.",
       };
     },

@@ -192,7 +192,7 @@ The page compares the plan with the change and shows the difference. No gate and
 
 ## Typed task
 
-A run can have a task that a person typed, in place of a ticket. It needs no forge and no tracker login.
+A run can have a task that a person typed, or that an AI session gave [through MCP](../guides/claude-code.md#start-a-run), in place of a ticket. It needs no forge and no tracker login.
 
 - The run starts from the default branch as the worker has it. Nothing is fetched.
 - An approval sends `run.keep`, never a delivery. The runner makes a commit of the approved tree in the clone and writes a patch file on the worker (`<state folder>/kept/`, readable only for its user). Before it reports success it applies the patch to the base and compares the trees.

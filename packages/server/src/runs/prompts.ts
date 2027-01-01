@@ -1,8 +1,9 @@
 import { MEMORY_BEGIN, MEMORY_END, MEMORY_IS_DATA, MEMORY_TOOLS, PLAN_LIMITS, gateKey, noBaselineReason, planQuestionId, sameGate, ticketLabel, type DiffFile, type Finding, type GateResult, type GateVerdict, type Plan, type PlanAnswer } from "@brt/protocol";
 import { webUrl } from "./urls.ts";
 
-// key: set when the ticket is named by a key such as PROJ-123.
-export type IssueText = { repo: string; number?: number | undefined; key?: string | undefined; title: string; body: string; url?: string | undefined };
+// key: set when the ticket is named by a key such as PROJ-123. through_mcp: another AI session wrote the typed task, so
+// no prompt calls it the word of a person.
+export type IssueText = { repo: string; number?: number | undefined; key?: string | undefined; title: string; body: string; url?: string | undefined; through_mcp?: boolean | undefined };
 
 const BEGIN = "=====BEGIN ISSUE DATA=====";
 const END = "=====END ISSUE DATA=====";
@@ -17,7 +18,7 @@ function issueBlock(issue: IssueText, markers: readonly string[] = []): string {
     const plain = [BEGIN, END, ...markers.filter((marker) => !PLAN_MARKERS.includes(marker))].reduce((t, marker) => t.split(marker).join("[removed marker]"), text);
     return markers.includes(PLAN_BEGIN) ? withoutPlanMarks(plain) : plain;
   };
-  const lines = [BEGIN, `Repository: ${clean(issue.repo)}`, `Issue: ${issue.number === undefined && issue.key === undefined ? "none, a person typed this task" : ticketLabel(issue)}`, `Title: ${clean(issue.title)}`];
+  const lines = [BEGIN, `Repository: ${clean(issue.repo)}`, `Issue: ${issue.number === undefined && issue.key === undefined ? (issue.through_mcp === true ? "none, another AI session wrote this task" : "none, a person typed this task") : ticketLabel(issue)}`, `Title: ${clean(issue.title)}`];
   if (issue.url !== undefined) lines.push(`URL: ${clean(issue.url)}`);
   lines.push("Body:", clean(issue.body).trim() === "" ? "(empty)" : clean(issue.body), END);
   return lines.join("\n");

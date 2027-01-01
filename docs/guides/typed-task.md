@@ -2,7 +2,7 @@
 
 A typed task is a ticket run whose task you write yourself. No issue tracker and no forge is called, and nothing is pushed. You see the same run: the gates before and after, the review and the evaluation. After you approve, you take the change home as one file.
 
-You need a running BRT and a worker with a Claude Code login. A GitHub login is not needed.
+You need a running BRT and a worker with a login of the coding agent, Claude Code unless you choose another one. A GitHub login is not needed.
 
 ## Add the sample repo
 
@@ -43,6 +43,10 @@ git -C <workspace>/<folder> fetch
 5. Press **Start run**.
 
 You can write the task in your language: the texts that the agent writes for you are then in it too. The commit title is in English. BRT asks the agent for an English title and refuses one that is clearly in another language, but a title with only the letters a to z, or with one word such as "für", is not found: read it before you approve. The title of the task names the run and the branch, and also the commit when the agent gave no usable title. BRT treats the title and the text as it treats the text of an issue: it gives them to the agent as data, and it removes what looks like a credential before it stores them.
+
+## Start it from Claude Code
+
+A Claude Code session with an MCP token that may start runs can start a typed task too: see [Ask BRT from Claude Code](claude-code.md#start-a-run). The session writes the title and the text. The run page says "through MCP". You approve the change and download it on the page, as for a task that you typed.
 
 ## Approve and keep
 
