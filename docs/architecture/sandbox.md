@@ -101,11 +101,11 @@ BRT cannot check each tool call of an agent other than Claude. So the whole agen
 
 | Part | What the agent gets |
 |---|---|
-| Files | The clone to write, except `.git`, `.claude`, `.grok`, `.mcp.json`, `AGENTS.md`, `CLAUDE.md` and the other guarded files. In a session that only reads, the whole clone is read-only. Hidden: all that the gate sandbox hides |
-| Home folder | One of its own in the run folder (`.agent-home`). It stays for the run, so that the agent can go on with a conversation. No gate can read it. Tool folders are links that can only be read. The caches that the setup filled are a copy, made once per run |
+| Files | The clone to write, except `.git`, `.claude`, `.grok`, `.mcp.json`, `AGENTS.md`, `CLAUDE.md` and the other guarded files. In a session that only reads, the whole clone is read-only, and it does not see a `.grok` folder of the clone or files in `$BRT_OUT` that an earlier session of the run made. Hidden: all that the gate sandbox hides |
+| Home folder | One of its own for each session, in the run folder (`.agent-home`). Between two turns only the conversation stays; settings, hooks and programs that a command put there are removed. No gate and no other session can read it. Tool folders are links that can only be read. A session that writes gets a copy of the caches of the setup, made once, as a session of Claude does |
 | Environment | A short list. No token, no key and no login |
 | Network | The model of the agent, through the login proxy. When the gates of the run have the network, also public addresses through a gate proxy of its own. The exceptions in `BRT_SANDBOX_GATE_ALLOW` do not count for an agent |
-| Processes | Only its own. The sandbox ends with each turn, and everything that the agent started ends with it |
+| Processes | Only its own. The sandbox ends with each turn, and everything that the agent started ends with it. The turn ends only after the last process is gone, and fails when one is left |
 
 The agent does not start when the sandbox, its program or its login is missing. There is no start without the sandbox.
 
@@ -115,10 +115,11 @@ The agent never has the login of the worker. Its home folder holds a made-up log
 
 - It accepts only the token of this start, and only the few methods and paths that the agent needs to reach its model. For Grok Build these are on `cli-chat-proxy.grok.com`. Everything else is refused and named in the log once.
 - It connects to one fixed host over HTTPS. It follows no redirect, and refuses `CONNECT` and upgrades.
-- It removes cookies and each answer header that holds the key. It never writes the key to a log or a file.
-- A request can have 32 MB, and 16 requests can be open at once.
+- It passes on a fixed list of request headers, and sets those of the login itself. It removes cookies and each answer header that holds the key. It never writes the key to a log or a file.
+- A request can have 32 MB. 16 requests can be open at once, with 64 MB together.
+- One turn gets 500 requests to the model. The proxy counts them, and the usage that the answers tell, whatever the agent says.
 
-**Renewal.** The runner reads `~/.grok/auth.json` at each request and never writes it. When less than 10 minutes are left, or xAI refuses the key, it lets Grok Build renew its own login: it runs `grok models` outside the sandbox, in an empty folder, one at a time and for at most 60 seconds. This asks no model. When it does not help, the run says that a person has to log in again.
+**Renewal.** The runner reads `~/.grok/auth.json` at each request and never writes it. When less than 10 minutes are left, or xAI refuses the key, it lets Grok Build renew its own login: it runs `grok models` outside the sandbox, in an empty folder, one at a time and for at most 60 seconds. This asks no model. After a 401 the proxy first asks xAI with a request of its own. Only when that one is refused too, it renews the login, once for each key. When it does not help, the run says that a person has to log in again.
 
 **What this does not stop:** an agent can use the model as long as it runs, and that costs money. It can send what it can read to its model and, with the network, to a public address.
 

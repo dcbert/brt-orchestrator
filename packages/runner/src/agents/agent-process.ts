@@ -24,7 +24,23 @@ export interface AgentProcess {
   // Set while the service refuses the login of the worker: a text for the person, who has to log in again. An agent may
   // show only a part of what the login proxy answered, so the driver puts this text on the turn that failed.
   login_problem?(): string | null;
+  // What the login proxy saw since this launch, whatever the agent says. It counts what every command in the sandbox
+  // asked too. It stays readable after stop().
+  model_use?(): ModelUse;
+}
+
+export interface ModelUse {
+  // Requests to the model that were passed on.
+  requests: number;
+  // Those whose answer told its usage. The others were cut, failed or are still open, and can have cost something.
+  counted: number;
+  input_tokens: number;
+  output_tokens: number;
+  // Only the part that the service put into its answers; 0 when it told none.
+  cost_usd: number;
 }
 
 // Rejects with a text for the person when the agent cannot start: no program, no login, no sandbox.
-export type LaunchAgent = (profile: AgentProfile, options: StartSessionOptions) => Promise<AgentProcess>;
+// home: names the home folder of the session, [a-z0-9-]. The same for all turns of a session and for a resume of its
+// conversation, and a new one for every other session of the run.
+export type LaunchAgent = (profile: AgentProfile, options: StartSessionOptions, home: string) => Promise<AgentProcess>;

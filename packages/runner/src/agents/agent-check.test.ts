@@ -134,6 +134,13 @@ describe("the coding agents of a worker", () => {
       expect(calls()).toHaveLength(1);
     });
 
+    it("renews a refused key at most once", async () => {
+      login(2 * HOUR);
+      const logins = source(program(`echo x >> ${join(root, "calls")}`), { retry_ms: 0 });
+      for (let i = 0; i < 3; i += 1) expect(await logins.refused(KEY)).toHaveProperty("problem");
+      expect(calls()).toHaveLength(1);
+    });
+
     it("asks the person to log in when the program cannot renew it, and does not try again at each request", async () => {
       const logs: string[] = [];
       login(-HOUR);

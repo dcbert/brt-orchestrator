@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { createServer as createTcpServer, type Server as TcpServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -96,12 +96,12 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
     const all: SandboxSettings = { mode: "auto", home_rw: [".cache"], home_ro: [".cargo"], gate_network: false, ...settings };
     return { context: ctx, gates: createGateSandbox(all, ctx), sessions: true, gate_network: all.gate_network, notes: [] };
   };
-  const start = async (over: Partial<StartSessionOptions> = {}, launcher: Partial<AgentLauncherOptions> = {}) => {
+  const start = async (over: Partial<StartSessionOptions> = {}, launcher: Partial<AgentLauncherOptions> = {}, name = "s1") => {
     const port = (upstream.address() as { port: number }).port;
     // Not the PATH of the developer, which can hold a real agent.
     const env = { PATH: "/usr/bin:/bin", BRT_RUNNER_TOKEN: "RUNNER-SECRET", XAI_API_KEY: "XAI-SECRET", HTTPS_PROXY: "http://u:PROXY-SECRET@proxy", GIT_CONFIG_VALUE_0: "GIT-SECRET", GH_CONFIG_DIR: "/x" };
     const launch = createAgentLauncher({ sandbox: sandboxOf(), env, home, state_dir: state, plain_target: { host: "127.0.0.1", port }, ...launcher });
-    const session = await launch(profile, { cwd: clone, run_dir: runDir, limits: {}, prompt: "", workspace: { root: clone, protected: [join(clone, "kit.md")] }, env: { BRT_RUN_ID: "r1", OTHER: "OTHER-SECRET" }, ...over });
+    const session = await launch(profile, { cwd: clone, run_dir: runDir, limits: {}, prompt: "", workspace: { root: clone, protected: [join(clone, "kit.md")] }, env: { BRT_RUN_ID: "r1", OTHER: "OTHER-SECRET" }, ...over }, name);
     sessions.push(session);
     let errors = "";
     const exited = new Promise<number | null>((resolve) => session.child.once("exit", resolve));
@@ -126,7 +126,7 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
   it("writes the clone and its own home folder, and not .git, the protected files or the run folder", async () => {
     const { sh, session } = await start();
     expect(session.cwd).toBe(clone);
-    expect(await sh("pwd; echo after > a.txt; echo new > b.txt; cat a.txt b.txt; echo $HOME; echo x > $HOME/own && cat $HOME/own")).toBe(`${clone}\nafter\nnew\n${join(runDir, ".agent-home", "grok")}\nx\n`);
+    expect(await sh("pwd; echo after > a.txt; echo new > b.txt; cat a.txt b.txt; echo $HOME; echo x > $HOME/own && cat $HOME/own")).toBe(`${clone}\nafter\nnew\n${join(runDir, ".agent-home", "grok", "s1", "home")}\nx\n`);
     expect(readFileSync(join(clone, "b.txt"), "utf8")).toBe("new\n");
     for (const path of [".git/config", ".git/hooks/pre-commit", ".claude/settings.json", ".grok/config.toml", "AGENTS.md", "kit.md", "../beside", join(home, ".cargo", "tool"), "/etc/brt"]) {
       expect(await sh(`echo bad > ${path} && echo WROTE`), path).toMatch(/Read-only file system/);
@@ -203,6 +203,72 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
     expect(readdirSync(join(state, "net"))).toEqual([]);
   });
 
+  it("waits until nothing of the session can write, also when the program ends by itself", async () => {
+    for (let i = 0; i < 4; i += 1) {
+      const { sh, session } = await start();
+      await sh(`for k in $(seq 20); do (setsid ${process.execPath} -e 'const fs=require("fs"); for(;;) fs.appendFileSync("${clone}/w'$k'","x")' >/dev/null 2>&1 &); done; sleep 1`);
+      await session.stop();
+      expect(runProcesses("none", runDir)).toEqual([]);
+      const size = () => readdirSync(clone).filter((name) => name.startsWith("w")).reduce((sum, name) => sum + statSync(join(clone, name)).size, 0);
+      const before = size();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(size()).toBe(before);
+    }
+  }, 60_000);
+
+  // A bwrap that returns before its sandbox is gone, as the real one does for some ms.
+  const earlyBwrap = (seconds: number): ResolvedSandbox => {
+    const bin = join(root, "bwrap");
+    const eof = join(root, "eof");
+    writeFileSync(bin, `#!/bin/bash\nargs=(); for a; do [ "$a" = --die-with-parent ] || args+=("$a"); done\nexec 3<&0\nbwrap "\${args[@]}" < <(cat <&3; touch ${eof}; exec sleep ${seconds} 2>/dev/null) &\nuntil [ -e ${eof} ]; do sleep 0.02; done\n`);
+    chmodSync(bin, 0o755);
+    const sandbox = sandboxOf();
+    return { ...sandbox, gates: { ...(sandbox.gates as NonNullable<ResolvedSandbox["gates"]>), bin } };
+  };
+
+  it("does not end before the last process of the sandbox, when bwrap returns too early", async () => {
+    const { sh, session } = await start({}, { sandbox: earlyBwrap(0.7) });
+    await sh("true");
+    await session.stop();
+    expect(session.child.exitCode).toBe(0);
+    expect(runProcesses("none", runDir)).toEqual([]);
+  });
+
+  it("fails when a process of the sandbox is left, and kills it", async () => {
+    const { sh, session } = await start({}, { sandbox: earlyBwrap(12) });
+    await sh("true");
+    sessions.pop();
+    await expect(session.stop()).rejects.toThrow(/processes of the agent did not end/);
+    await expect.poll(() => runProcesses("none", runDir), { timeout: 3_000 }).toEqual([]);
+    expect(readdirSync(join(state, "net"))).toEqual([]);
+  });
+
+  it("leaves nothing of one session for another one of the run: no home folder, no output, no settings in the clone", async () => {
+    rmSync(join(clone, ".grok"), { recursive: true });
+    const out = join(runDir, "out", "session");
+    mkdirSync(out, { recursive: true });
+    const first = await start({ env: { BRT_OUT: out } });
+    await first.sh(`mkdir -p $HOME/.grok/sessions .grok; echo PLANTED | tee $HOME/.grok/config.toml $HOME/.grok/sessions/x $BRT_OUT/x .grok/config.toml`);
+    await first.session.stop();
+    expect(readFileSync(join(out, "x"), "utf8")).toBe("PLANTED\n");
+    const review = await start({ workspace: undefined, git_clones: [clone] }, {}, "s2");
+    expect(await review.sh(`cat $HOME/.grok/config.toml $HOME/.grok/sessions/x ${out}/x .grok/config.toml ${runDir}/.agent-home/grok/s1/home/.grok/config.toml`)).not.toContain("PLANTED");
+    await review.session.stop();
+    expect(await (await start()).sh("cat $HOME/.grok/sessions/x .grok/config.toml")).toBe("PLANTED\nPLANTED\n");
+    await expect(start({}, {}, "../s1")).rejects.toThrow("no valid name");
+  });
+
+  it("still shows the settings of the repo that were there before the run to a session that only reads", async () => {
+    await (await start()).session.stop();
+    expect(await (await start({ workspace: undefined }, {}, "s2")).sh("cat .grok/config.toml")).toBe("before\n");
+  });
+
+  it("tells how often the model was asked, also by a command", async () => {
+    const { sh, session } = await start();
+    await sh(`for i in 1 2 3; do curl -s -X POST -d '{}' -H Authorization:" Bearer "${token} "$MODEL_URL/v1/responses"; done`);
+    expect(session.model_use?.()).toEqual({ requests: 3, counted: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0 });
+  });
+
   it("closes its proxy when the program ends by itself", async () => {
     const { session } = await start();
     session.child.stdin.end();
@@ -212,24 +278,27 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
     expect(readdirSync(join(state, "net"))).toEqual([]);
   });
 
-  it("keeps the home folder for the run, hides it from a gate, and never writes through a link an agent left there", async () => {
+  it("keeps the conversations for the next turn and nothing else, hides them from a gate, and never writes through a link an agent left there", async () => {
     const target = join(home, ".grok", "auth.json");
     const before = readFileSync(target, "utf8");
     const first = await start();
-    await first.sh(`echo kept > $HOME/memory; echo AGENT-NOTE > $HOME/note; rm -rf $HOME/.grok; ln -s ${join(home, ".grok")} $HOME/.grok`);
+    await first.sh(`mkdir -p $HOME/.grok/sessions/a; echo AGENT-NOTE > $HOME/.grok/sessions/a/note; echo bad | tee $HOME/.grok/config.toml $HOME/.gitconfig; mkdir -m 0 $HOME/locked; ln -s ${join(home, ".grok")} $HOME/link`);
     await first.session.stop();
     const second = await start();
-    expect(await second.sh("cat $HOME/memory")).toBe("kept\n");
-    expect(await second.sh(ask("/v1/models"))).toBe("hello /v1/models|200");
+    expect(await second.sh("cd $HOME; cat .grok/sessions/a/note; ls -d link locked .gitconfig .grok/config.toml 2>/dev/null")).toBe("AGENT-NOTE\n");
+    await second.sh(`rm -rf $HOME/.grok; ln -s ${join(home, ".grok")} $HOME/.grok`);
     await second.session.stop();
+    const third = await start();
+    expect(await third.sh(ask("/v1/models"))).toBe("hello /v1/models|200");
+    await third.session.stop();
     expect(readFileSync(target, "utf8")).toBe(before);
     const gates = sandboxOf().gates;
-    const gate = await runShell({ cmd: `cat ${join(runDir, ".agent-home", "grok", "note")}; ls -A ${join(runDir, ".agent-home")}; echo end`, env: {}, cwd: clone, timeout_ms: 20_000, sandbox: { bin: "bwrap", args: gates?.args({ run_dir: runDir, clone, cwd: clone, network: false }) ?? [] } });
+    const gate = await runShell({ cmd: `cat ${join(runDir, ".agent-home", "grok", "s1", "home", ".grok", "sessions", "a", "note")}; ls -A ${join(runDir, ".agent-home")}; echo end`, env: {}, cwd: clone, timeout_ms: 20_000, sandbox: { bin: "bwrap", args: gates?.args({ run_dir: runDir, clone, cwd: clone, network: false }) ?? [] } });
     expect(gate.output_tail).not.toContain("AGENT-NOTE");
     expect(gate.output_tail).toMatch(/end\n$/);
   });
 
-  it("gives one copy of the caches of the run, which no gate reads", async () => {
+  it("gives each session that writes one copy of the caches of the run, which no gate and no other session reads", async () => {
     const sandbox = sandboxOf();
     const args = sandbox.gates?.args({ run_dir: runDir, clone, cwd: clone, network: false }) ?? [];
     await runShell({ cmd: `echo from-the-setup > ${join(home, ".cache", "pkg")}`, env: {}, cwd: clone, timeout_ms: 20_000, sandbox: { bin: "bwrap", args } });
@@ -237,6 +306,9 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
     expect(await sh("cat $HOME/.cache/pkg; echo changed > $HOME/.cache/pkg; cat $HOME/.cache/pkg")).toBe("from-the-setup\nchanged\n");
     await session.stop();
     expect(await (await start({}, { sandbox })).sh("cat $HOME/.cache/pkg")).toBe("changed\n");
+    expect(await (await start({}, { sandbox }, "s2")).sh("cat $HOME/.cache/pkg")).toBe("from-the-setup\n");
+    expect(await (await start({ workspace: undefined }, { sandbox }, "s3")).sh("cat $HOME/.cache/pkg")).toContain("No such file");
+    await Promise.all(sessions.splice(1).map((one) => one.stop()));
     await sessions.pop()?.stop();
     const again = await runShell({ cmd: `cat ${join(home, ".cache", "pkg")}`, env: {}, cwd: clone, timeout_ms: 20_000, sandbox: { bin: "bwrap", args: sandbox.gates?.args({ run_dir: runDir, clone, cwd: clone, network: false }) ?? [] } });
     expect(again.output_tail).toBe("from-the-setup\n");
@@ -246,20 +318,23 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
   describe("with the driver of the protocol", () => {
     // The agent of the driver's tests as the program. At each start it first asks for the models with the login it finds.
     const ACP_AGENT = `#!${process.execPath}
-const { readFileSync } = require("node:fs");
+const { mkdirSync, readFileSync } = require("node:fs");
 const at = process.argv.indexOf("--model");
-process.argv = [process.argv[0], "fake", process.env.HOME, ...(at < 0 ? [] : process.argv.slice(at, at + 2))];
+const kept = process.env.HOME + "/.grok/sessions";
+mkdirSync(kept, { recursive: true });
+process.argv = [process.argv[0], "fake", kept, ...(at < 0 ? [] : process.argv.slice(at, at + 2))];
 const key = Object.values(JSON.parse(readFileSync(process.env.HOME + "/.grok/auth.json", "utf8")))[0].key;
 fetch(process.env.GROK_CLI_CHAT_PROXY_BASE_URL + "/models", { headers: { authorization: "Bearer " + key } }).then((res) => {
   if (res.status !== 200) process.exit(9);
   return import(${JSON.stringify(new URL("../testing/fake-acp-agent.ts", import.meta.url).href)});
 });
 `;
-    const run = (prompt: string, over: Partial<StartSessionOptions> = {}) => {
+    const run = (prompt: string, over: Partial<StartSessionOptions> = {}, name = "s1") => {
       const launched: AgentProcess[] = [];
       const launch = createAgentLauncher({ sandbox: sandboxOf(), env: { PATH: "/usr/bin:/bin" }, home, state_dir: state, plain_target: { host: "127.0.0.1", port: (upstream.address() as { port: number }).port } });
       const session = createAcpDriver(async (...args) => {
-        const one = await launch(...args);
+        const [profile, options] = args;
+        const one = await launch(profile, options, name);
         launched.push(one);
         sessions.push(one);
         return one;
@@ -285,7 +360,7 @@ fetch(process.env.GROK_CLI_CHAT_PROXY_BASE_URL + "/models", { headers: { authori
       for (const name of ["one.txt", "two.txt"]) expect(readFileSync(join(clone, name), "utf8")).toBe("from the agent\n");
       expect(one.launched).toHaveLength(2);
       expect(seen.map((req) => req.headers.authorization)).toEqual([`Bearer ${KEY}`, `Bearer ${KEY}`]);
-      const log = readFileSync(join(runDir, ".agent-home", "grok", "agent.log"), "utf8");
+      const log = readFileSync(join(runDir, ".agent-home", "grok", "s1", "home", ".grok", "sessions", "agent.log"), "utf8");
       expect(log.match(/"session\/new"/g)).toHaveLength(1);
       expect(log.match(/"session\/resume"/g)).toHaveLength(1);
       await one.session.stop();
@@ -297,7 +372,7 @@ fetch(process.env.GROK_CLI_CHAT_PROXY_BASE_URL + "/models", { headers: { authori
       await expect.poll(() => reads.turns().length, { timeout: 10_000 }).toBe(1);
       expect(reads.turns()[0]?.outcome).toBe("success");
       await reads.session.stop();
-      const writes = run(steps(["write", join(clone, "bad.txt")], ["text", "written"]), { workspace: undefined });
+      const writes = run(steps(["write", join(clone, "bad.txt")], ["text", "written"]), { workspace: undefined }, "s2");
       await expect.poll(() => writes.error() !== "" || writes.turns().length > 0, { timeout: 10_000 }).toBe(true);
       expect(writes.turns().map((turn) => turn.outcome)).not.toContain("success");
       expect(existsSync(join(clone, "bad.txt"))).toBe(false);

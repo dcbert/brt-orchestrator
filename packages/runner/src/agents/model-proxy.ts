@@ -1,9 +1,11 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { chmodSync, rmSync } from "node:fs";
-import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
+import { createServer, request as httpRequest, type ClientRequest, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { Agent, request as httpsRequest } from "node:https";
 import type { Socket } from "node:net";
-import type { AccountIds, AgentLogin, StoredLogin } from "./agent-login.ts";
+import { StringDecoder } from "node:string_decoder";
+import type { AgentLogin, StoredLogin } from "./agent-login.ts";
+import type { ModelUse } from "./agent-process.ts";
 
 /**
  * The login proxy of one session. The program in the sandbox has a login that BRT made up; the proxy takes only requests
@@ -12,23 +14,39 @@ import type { AccountIds, AgentLogin, StoredLogin } from "./agent-login.ts";
 export interface ModelProxyOptions {
   // Where it listens. In a folder that only the runner's user can open.
   socket: string;
-  // The made-up token of this session, and the made-up ids of the account.
+  // The made-up token of this session.
   token: string;
-  ids: AccountIds;
   host: string;
   // "GET /v1/models": nothing else is passed on.
   allow: readonly string[];
+  headers: ModelHeaders;
+  // Which of `allow` asks the model, and how many of them one launch of the agent gets.
+  model: { request: string; max: number };
+  // A path to GET that shows whether the host accepts a login, and costs nothing.
+  probe: string;
   login: AgentLogin;
   log?: (message: string) => void;
   max_open?: number;
   max_body_bytes?: number;
+  // Of all open requests together.
+  max_held_bytes?: number;
   // A request upstream with no data for this long is closed.
   idle_ms?: number;
   // Tests only: a fake host without TLS.
   plain_target?: { host: string; port: number };
 }
 
+/** The headers of a request that go to the host. Every other one is left out. */
+export interface ModelHeaders {
+  pass: readonly string[];
+  // What belongs to the login, as the program itself sends it. Always set here, never taken from the request.
+  fixed: Readonly<Record<string, string>>;
+  // The id of the account, put in where the request has the header.
+  user: readonly string[];
+}
+
 export interface ModelProxy {
+  use(): ModelUse;
   // Set while the host refuses the login: a text for the person.
   problem(): string | null;
   close(): Promise<void>;
@@ -36,6 +54,12 @@ export interface ModelProxy {
 
 const MAX_OPEN = 16;
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
+// In the memory of the runner, which all its sessions share.
+const MAX_HELD_BYTES = 64 * 1024 * 1024;
+// One event of an answer. The one that tells the usage repeats the whole answer.
+const MAX_EVENT_CHARS = 8 * 1024 * 1024;
+const PROBE_MS = 15_000;
+const PROBE_KEPT_MS = 30_000;
 const MAX_HEADER_BYTES = 32 * 1024;
 const IDLE_MS = 600_000;
 const REQUEST_MS = 120_000;
@@ -45,7 +69,6 @@ const MAX_TOLD = 20;
 const DIRECT = new Agent({ keepAlive: true, scheduling: "lifo", timeout: 30_000 });
 
 const HOP = ["connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"];
-const DROP_REQUEST = new Set([...HOP, "authorization", "cookie", "host", "content-length", "expect", "x-api-key", "forwarded", "via"]);
 const DROP_RESPONSE = new Set([...HOP, "set-cookie", "set-cookie2", "www-authenticate", "authorization", "location", "alt-svc", "clear-site-data"]);
 
 const digest = (value: string): Buffer => createHash("sha256").update(value).digest();
@@ -53,20 +76,64 @@ const named = (headers: IncomingHttpHeaders): Set<string> => new Set((headers.co
 
 function requestHeaders(req: IncomingMessage, options: ModelProxyOptions, login: StoredLogin, length: number): OutgoingHttpHeaders {
   const skip = named(req.headers);
-  const swap = (value: string): string => {
-    let out = value;
-    for (const which of ["user", "team"] as const) if (login.ids[which] !== undefined) out = out.replaceAll(options.ids[which], login.ids[which]);
-    return out;
-  };
   const headers: OutgoingHttpHeaders = {};
-  for (const [name, value] of Object.entries(req.headers)) {
-    if (value === undefined || DROP_REQUEST.has(name) || skip.has(name) || name.startsWith("x-forwarded-")) continue;
-    headers[name] = Array.isArray(value) ? value.map(swap) : swap(value);
+  for (const name of options.headers.pass) {
+    const value = req.headers[name];
+    if (typeof value === "string" && !skip.has(name) && /^[\x20-\x7e]{0,512}$/.test(value)) headers[name] = value;
   }
-  headers.host = options.host;
-  headers.authorization = `Bearer ${login.key}`;
+  for (const name of options.headers.user) if (req.headers[name] !== undefined && login.ids.user !== undefined) headers[name] = login.ids.user;
+  Object.assign(headers, loginHeaders(options, login));
   if (length > 0 || req.method !== "GET") headers["content-length"] = length;
   return headers;
+}
+
+// identity: the usage is read from the answer.
+const loginHeaders = (options: ModelProxyOptions, login: StoredLogin): OutgoingHttpHeaders => ({ ...options.headers.fixed, "accept-encoding": "identity", host: options.host, authorization: `Bearer ${login.key}` });
+
+const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
+const fields = (value: unknown): Record<string, unknown> => (typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {});
+// The unit of xAI: 10^10 of them are 1 USD.
+const TICKS_PER_USD = 1e10;
+
+// Adds the usage that an answer of the model tells: in its last event, or in the one object of an answer without events.
+function countUsage(answer: IncomingMessage, use: ModelUse): void {
+  const decoder = new StringDecoder("utf8");
+  let line = "";
+  let skipping = false;
+  let done = false;
+  const look = (text: string) => {
+    const json = text.startsWith("data:") ? text.slice(5) : text;
+    if (done || !json.includes('"usage"')) return;
+    try {
+      const event = fields(JSON.parse(json));
+      const response = event.type === undefined || event.object === "response" ? event : /^response\.(completed|incomplete|failed)$/.test(String(event.type)) ? fields(event.response) : {};
+      if (typeof response.usage !== "object" || response.usage === null) return;
+      const usage = fields(response.usage);
+      done = true;
+      use.counted += 1;
+      use.input_tokens += count(usage.input_tokens);
+      use.output_tokens += count(usage.output_tokens);
+      use.cost_usd += count(usage.cost_in_usd_ticks) / TICKS_PER_USD;
+    } catch {
+      // Not a whole event: stays uncounted, which `requests` shows.
+    }
+  };
+  answer.on("data", (chunk: Buffer) => {
+    const parts = decoder.write(chunk).split("\n");
+    for (const [index, part] of parts.entries()) {
+      if (index > 0) {
+        if (!skipping) look(line);
+        line = "";
+        skipping = false;
+      }
+      if (skipping) continue;
+      if (line.length + part.length > MAX_EVENT_CHARS) {
+        line = "";
+        skipping = true;
+      } else line += part;
+    }
+  });
+  answer.once("end", () => look(line));
 }
 
 function responseHeaders(answer: IncomingMessage, key: string): OutgoingHttpHeaders {
@@ -74,19 +141,30 @@ function responseHeaders(answer: IncomingMessage, key: string): OutgoingHttpHead
   return Object.fromEntries(Object.entries(answer.headers).filter(([name, value]) => value !== undefined && !DROP_RESPONSE.has(name) && !skip.has(name) && !String(value).includes(key)));
 }
 
-function readBody(req: IncomingMessage, limit: number): Promise<Buffer | "too_large"> {
+type Refused = { status: 413 | 503; message: string };
+const TOO_LARGE: Refused = { status: 413, message: "BRT: the request is too large" };
+const NO_ROOM: Refused = { status: 503, message: "BRT: the open requests to the model are too large together" };
+
+// take: false when the bytes do not fit beside the other open requests.
+function readBody(req: IncomingMessage, limit: number, take: (bytes: number) => boolean): Promise<Buffer[] | Refused> {
   return new Promise((resolve, reject) => {
-    if (Number(req.headers["content-length"] ?? 0) > limit) return resolve("too_large");
+    if (Number(req.headers["content-length"] ?? 0) > limit) return resolve(TOO_LARGE);
     const chunks: Buffer[] = [];
     let size = 0;
+    let refused = false;
+    const refuse = (why: Refused) => {
+      refused = true;
+      chunks.length = 0;
+      resolve(why);
+    };
     req.on("data", (chunk: Buffer) => {
+      if (refused) return;
       size += chunk.length;
-      if (size > limit) {
-        chunks.length = 0;
-        resolve("too_large");
-      } else chunks.push(chunk);
+      if (size > limit) refuse(TOO_LARGE);
+      else if (!take(chunk.length)) refuse(NO_ROOM);
+      else chunks.push(chunk);
     });
-    req.once("end", () => resolve(Buffer.concat(chunks)));
+    req.once("end", () => resolve(chunks));
     req.once("error", reject);
     req.once("close", () => reject(new Error("the client went away")));
   });
@@ -98,8 +176,12 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
   const maxOpen = options.max_open ?? MAX_OPEN;
   const idleMs = options.idle_ms ?? IDLE_MS;
   const told = new Set<string>();
+  const use: ModelUse = { requests: 0, counted: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0 };
+  const maxHeld = options.max_held_bytes ?? MAX_HELD_BYTES;
+  let held = 0;
   let open = 0;
   let problem: string | null = null;
+  let full = false;
 
   const say = (res: ServerResponse, status: number, message: string) => {
     if (res.headersSent || res.destroyed) return void res.destroy();
@@ -114,12 +196,16 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
     options.log?.(`the login proxy refused ${what}, which is not on its list`);
   };
 
-  const ask = (req: IncomingMessage, res: ServerResponse, path: string, body: Buffer, login: StoredLogin): Promise<IncomingMessage> =>
+  const connect = (method: string | undefined, path: string, headers: OutgoingHttpHeaders): ClientRequest => {
+    const common = { method, path, headers, setHost: false };
+    const target = options.plain_target;
+    return target ? httpRequest({ ...common, host: target.host, port: target.port }) : httpsRequest({ ...common, agent: DIRECT, host: options.host, port: 443, servername: options.host });
+  };
+
+  const ask = (req: IncomingMessage, res: ServerResponse, path: string, body: readonly Buffer[], login: StoredLogin): Promise<IncomingMessage> =>
     new Promise((resolve, reject) => {
       if (res.destroyed) return reject(new Error("the client went away"));
-      const target = options.plain_target;
-      const common = { method: req.method, path, headers: requestHeaders(req, options, login, body.length), setHost: false };
-      const upstream = target ? httpRequest({ ...common, host: target.host, port: target.port }) : httpsRequest({ ...common, agent: DIRECT, host: options.host, port: 443, servername: options.host });
+      const upstream = connect(req.method, path, requestHeaders(req, options, login, body.reduce((sum, chunk) => sum + chunk.length, 0)));
       const gone = () => upstream.destroy();
       res.once("close", gone);
       upstream.once("close", () => {
@@ -133,55 +219,101 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
         socket.destroy();
         reject(new Error("the host wanted another protocol"));
       });
-      upstream.end(body);
+      for (const chunk of body) upstream.write(chunk);
+      upstream.end();
     });
+
+  // Whether the host refuses the login itself, asked with a request that nothing in the sandbox had a part in. Anything
+  // but a 401 speaks for the login, and no answer for nothing.
+  const probes = new Map<string, { at: number; refused: Promise<boolean | null> }>();
+  const loginRefused = (login: StoredLogin): Promise<boolean | null> => {
+    const id = digest(login.key).toString("hex");
+    const last = probes.get(id);
+    if (last && performance.now() - last.at < PROBE_KEPT_MS) return last.refused;
+    const refused = new Promise<boolean | null>((resolve) => {
+      const upstream = connect("GET", options.probe, { accept: "*/*", ...loginHeaders(options, login) });
+      upstream.setTimeout(PROBE_MS, () => upstream.destroy());
+      upstream.once("response", (answer) => {
+        answer.destroy();
+        resolve(answer.statusCode === 401);
+      });
+      upstream.on("error", () => resolve(null));
+      upstream.once("close", () => resolve(null));
+      upstream.end();
+    });
+    probes.set(id, { at: performance.now(), refused });
+    return refused;
+  };
 
   const pass = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const given = req.headersDistinct.authorization ?? [];
     if (given.length !== 1 || !timingSafeEqual(digest(given[0] as string), expected)) return say(res, 403, "BRT: this request has not the login of this session");
-    const url = req.url ?? "";
-    const [path = "", ...query] = url.split("?");
+    const path = req.url ?? "";
     const what = `${req.method} ${path}`;
-    if (!allow.has(what) || query.length > 1 || !/^[\w\-.~%&=+,:]{0,2048}$/.test(query[0] ?? "")) {
-      tell(what);
+    if (!allow.has(what)) {
+      tell(what.split("?")[0] as string);
       return say(res, 404, "BRT: the login proxy does not pass this request on");
     }
     if (open >= maxOpen) return say(res, 503, "BRT: too many requests to the model at the same time");
+    const model = what === options.model.request;
+    if (model && use.requests >= options.model.max) {
+      if (!full) options.log?.(`the login proxy passes on no more requests to the model in this turn: it had ${options.model.max}`);
+      full = true;
+      return say(res, 400, `BRT: this turn had its ${options.model.max} requests to the model, and gets no more`);
+    }
+    if (model) use.requests += 1;
     open += 1;
     res.once("close", () => (open -= 1));
-    const body = await readBody(req, options.max_body_bytes ?? MAX_BODY_BYTES);
-    if (body === "too_large") return say(res, 413, "BRT: the request is too large");
+    let mine = 0;
+    try {
+      const body = await readBody(req, options.max_body_bytes ?? MAX_BODY_BYTES, (bytes) => {
+        if (held + bytes > maxHeld) return false;
+        held += bytes;
+        mine += bytes;
+        return true;
+      });
+      if (!Array.isArray(body)) return say(res, body.status, body.message);
+      await forward(req, res, path, body, model);
+    } finally {
+      held -= mine;
+    }
+  };
+
+  const forward = async (req: IncomingMessage, res: ServerResponse, path: string, body: readonly Buffer[], model: boolean): Promise<void> => {
     let now = await options.login.current();
-    let answer: IncomingMessage | null = null;
-    if ("login" in now) {
-      answer = await ask(req, res, url, body, now.login);
-      if (answer.statusCode === 401) {
+    for (let round = 0; "login" in now; round += 1) {
+      const { login } = now;
+      const answer = await ask(req, res, path, body, login);
+      const status = answer.statusCode ?? 502;
+      if (status === 401) {
         answer.destroy();
-        answer = null;
-        now = await options.login.refused(now.login.key);
-        if ("login" in now) answer = await ask(req, res, url, body, now.login);
+        const refused = await loginRefused(login);
+        if (refused !== true) {
+          // Not a 401: the program would take its login for ended.
+          if (refused === false) problem = null;
+          return refused === false
+            ? say(res, 400, "BRT: the host refused this request, and not because of the login of the worker")
+            : say(res, 502, "BRT: the host refused this request, and did not answer whether the login of the worker is good");
+        }
+        now = await options.login.refused(login.key);
+        // A second new key in one request would be a loop.
+        if (round > 0 && "login" in now) return say(res, 502, "BRT: the host refused the login, which was renewed just now");
+        continue;
       }
+      if (status < 200 || (status >= 300 && status < 400) || status > 599) {
+        answer.destroy();
+        return say(res, 502, `BRT: the host answered ${status}, which the login proxy does not pass on`);
+      }
+      if (status < 300) problem = null;
+      answer.on("error", () => res.destroy());
+      if (model && status < 300) countUsage(answer, use);
+      res.writeHead(status, responseHeaders(answer, login.key));
+      res.flushHeaders();
+      answer.pipe(res);
+      return;
     }
-    if ("problem" in now || answer === null) {
-      problem = "problem" in now ? now.problem : null;
-      return say(res, 401, problem ?? "BRT: the login was not accepted");
-    }
-    const status = answer.statusCode ?? 502;
-    if (status === 401) {
-      answer.destroy();
-      const after = await options.login.refused(now.login.key);
-      problem = "problem" in after ? after.problem : null;
-      return say(res, 401, problem ?? "BRT: the login was not accepted");
-    }
-    if (status < 200 || (status >= 300 && status < 400) || status > 599) {
-      answer.destroy();
-      return say(res, 502, `BRT: the host answered ${status}, which the login proxy does not pass on`);
-    }
-    if (status < 300) problem = null;
-    answer.on("error", () => res.destroy());
-    res.writeHead(status, responseHeaders(answer, now.login.key));
-    res.flushHeaders();
-    answer.pipe(res);
+    problem = now.problem;
+    say(res, 401, problem);
   };
 
   const server = createServer({ maxHeaderSize: MAX_HEADER_BYTES, headersTimeout: 30_000, requestTimeout: REQUEST_MS, keepAliveTimeout: 5_000 }, (req, res) => {
@@ -205,6 +337,7 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
       server.unref();
       done({
         problem: () => problem,
+        use: () => ({ ...use }),
         close: () =>
           new Promise<void>((closed) => {
             server.close(() => closed());

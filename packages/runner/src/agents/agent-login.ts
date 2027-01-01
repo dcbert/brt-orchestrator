@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { COMPOSE_ENV, inCompose } from "@brt/protocol";
@@ -73,7 +74,7 @@ export type LoginAnswer = { login: StoredLogin } | { problem: string };
 /** Gives the proxy the key of the worker's user for one request. */
 export interface AgentLogin {
   current(): Promise<LoginAnswer>;
-  // The host refused this key. Resolves with another one when there is one now.
+  // The host refused this key, also in a request of the proxy's own. Resolves with another one when there is one now.
   refused(key: string): Promise<LoginAnswer>;
 }
 
@@ -119,6 +120,8 @@ export function createGrokLogin(options: GrokLoginOptions): AgentLogin {
   const now = options.now ?? Date.now;
   let running: Promise<void> | null = null;
   let lastTry = -Infinity;
+  // Digests of the keys that the host refused and that led to a renewal: one try each.
+  const tried = new Set<string>();
 
   // `grok models` lists the models. Before it asks for them it renews a login that is close to its end, as every command
   // of the program does, and it calls no model.
@@ -154,9 +157,11 @@ export function createGrokLogin(options: GrokLoginOptions): AgentLogin {
     }
   }
 
+  const mayRenew = () => now() - lastTry >= (options.retry_ms ?? RETRY_MS);
+
   function renew(beforeS: number): Promise<void> {
     if (running !== null) return running;
-    if (now() - lastTry < (options.retry_ms ?? RETRY_MS)) return Promise.resolve();
+    if (!mayRenew()) return Promise.resolve();
     lastTry = now();
     running = renewOnce(beforeS)
       .catch(() => undefined)
@@ -180,7 +185,9 @@ export function createGrokLogin(options: GrokLoginOptions): AgentLogin {
     },
     async refused(key) {
       let login = readGrokLogin(file);
-      if (login?.key === key) {
+      const id = createHash("sha256").update(key).digest("hex");
+      if (login?.key === key && (running !== null || (mayRenew() && !tried.has(id)))) {
+        tried.add(id);
         // The program renews a refused login only when it counts as close to its end: a little more than it has left. With
         // far more than that, the program renews the new one again before each of its requests.
         await renew(Math.max(PROGRAM_RENEWS_BEFORE_S, Math.ceil(((login.expires_at ?? now()) - now()) / 1000) + 60));

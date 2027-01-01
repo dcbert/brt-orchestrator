@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, renameSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_TITLES } from "@brt/protocol";
@@ -11,10 +11,11 @@ import { AGENT_HOME_DIR, DEFAULT_HOME_RW, bwrapArgs, isDir, protectedPaths, real
 import { SESSION_HOME_DIR, makeSessionHome } from "../sandbox/session-home.ts";
 import { runProcessesGone } from "../session/run-processes.ts";
 import { readRecord } from "../runs/run-record.ts";
+import { removeTreeAsync } from "../workspace/workspace.ts";
 import { agentSandboxProblem, findProgram, type OtherAgent } from "./agent-check.ts";
 import { GROK_QUIET_ENV, createGrokLogin, type AccountIds, type AgentLogin } from "./agent-login.ts";
 import type { AgentProcess, LaunchAgent } from "./agent-process.ts";
-import { startModelProxy, type ModelProxy, type ModelProxyOptions } from "./model-proxy.ts";
+import { startModelProxy, type ModelHeaders, type ModelProxy, type ModelProxyOptions } from "./model-proxy.ts";
 
 // The ports are in the sandbox's own network namespace, so they meet no other program.
 const MODEL_PORT = 18471;
@@ -24,6 +25,13 @@ const PROGRAM = "/tmp/.brt-agent";
 interface AgentHost {
   host: string;
   allow: readonly string[];
+  headers: ModelHeaders;
+  model: ModelProxyOptions["model"];
+  probe: string;
+  // The folder of the home folder that holds the conversations: all that a resume needs.
+  conversations: string;
+  // The folder of a repo with settings, hooks and servers that the program starts.
+  settings: string;
   // Files of the agent's home folder that hold the made-up login.
   files(token: string, ids: AccountIds): Record<string, string>;
   token(ids: AccountIds): string;
@@ -40,6 +48,18 @@ const HOSTS: Readonly<Record<OtherAgent, AgentHost>> = {
   grok: {
     host: "cli-chat-proxy.grok.com",
     allow: ["GET /v1/settings", "GET /v1/models", "GET /v1/bundle/archive", "GET /v1/feedback/config", "POST /v1/responses"],
+    // What version 1.0.122 sends.
+    headers: {
+      pass: ["accept", "content-type", "user-agent", "traceparent", ...["agent-id", "client-identifier", "client-mode", "client-version", "conv-group-id", "conv-id", "doom-loop-check", "exact-repetition-check", "model-override", "req-id", "session-id", "turn-idx"].map((name) => `x-grok-${name}`)],
+      fixed: { "x-xai-token-auth": "xai-grok-cli", "x-authenticateresponse": "authenticate-response" },
+      user: ["x-userid", "x-grok-user-id"],
+    },
+    // One request for each answer of the model, and up to three small ones of the program in each turn. The turns of the
+    // trial had 1 to 5. With 10 s for each, 500 are more than an hour of work in one turn.
+    model: { request: "POST /v1/responses", max: 500 },
+    probe: "/v1/models",
+    conversations: join(".grok", "sessions"),
+    settings: ".grok",
     // The program reads the end of the login from the token, so it has the shape of a real one.
     token(ids) {
       const now = Math.floor(Date.now() / 1000);
@@ -69,8 +89,8 @@ const HOSTS: Readonly<Record<OtherAgent, AgentHost>> = {
 };
 
 // Runs inside the sandbox as `node -e INIT_SCRIPT <port> <socket> <command...>`: fills the home folder, then opens the
-// port of the login proxy, runs the command and ends with it. The home folder stays between the sessions of a run, so an
-// agent may have left links in it. Made in here, they lead nowhere that the agent could not write itself.
+// port of the login proxy, runs the command and ends with it. A part of the home folder stays between the turns of a session,
+// so an agent may have left links in it. Made in here, they lead nowhere that the agent could not write itself.
 const INIT_SCRIPT = `
 const fs = require("node:fs");
 const net = require("node:net");
@@ -163,24 +183,61 @@ function repoNetwork(runDir: string): boolean {
 }
 
 // Made by the runner in the run folder, where no agent can write next to it.
-function agentHome(runDir: string, name: string): string {
-  const base = join(runDir, AGENT_HOME_DIR);
-  const dir = join(base, name);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  for (const path of [base, dir]) if (!lstatSync(path).isDirectory()) throw new Error(`${path} is not a folder`);
+function ownFolder(...names: [string, ...string[]]): string {
+  const [base, ...rest] = names;
+  let dir = base;
+  for (const name of rest) {
+    dir = join(dir, name);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (!lstatSync(dir).isDirectory()) throw new Error(`${dir} is not a folder`);
+  }
   return dir;
 }
 
-// The caches that the setup of the run filled, as a copy for the agent. Made at the first launch that finds them and kept for
-// the run, since an agent is launched again for each turn. null: there is none, and the program loads what it needs again.
-async function agentCaches(runDir: string, home: string, gates: GateSandbox): Promise<string | null> {
-  const base = join(runDir, AGENT_HOME_DIR);
-  const dir = join(base, "caches");
+const plainDir = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+
+// The home folder of a session: of an earlier turn only the conversations stay. Settings, hooks and programs that a command
+// put there would else run in the next turn.
+async function agentHome(sessionDir: string, conversations: string): Promise<string> {
+  const dir = ownFolder(sessionDir, "home");
+  const clean = async (at: string, [keep, ...deeper]: string[]): Promise<void> => {
+    for (const entry of readdirSync(at)) {
+      const path = join(at, entry);
+      if (entry !== keep || !plainDir(path)) await removeTreeAsync(path);
+      else if (deeper.length > 0) await clean(path, deeper);
+    }
+  };
+  await clean(dir, conversations.split("/"));
+  return dir;
+}
+
+// The settings folders that were not in the clones at the first start of an agent in this run. A session that writes can
+// make one, and none can change one that is there.
+function plantedSettings(runDir: string, agent: string, name: string, clones: readonly string[]): string[] {
+  const file = join(ownFolder(runDir, AGENT_HOME_DIR, agent), ".first.json");
+  const first: unknown = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
+  const known = first === null ? clones.filter((clone) => existsSync(join(clone, name))) : Array.isArray(first) ? first : [];
+  if (first === null) writeFileSync(file, JSON.stringify(known), { flag: "wx", mode: 0o600 });
+  return clones.flatMap((clone) => {
+    const path = join(clone, name);
+    if (known.includes(clone) || !isDir(path)) return [];
+    const target = real(path);
+    if (!within(runDir, target)) return [];
+    if (clones.some((one) => within(target, one))) throw new Error(`${name} of the clone is a link to a folder around it`);
+    return [target];
+  });
+}
+
+// The caches that the setup of the run filled, as a copy for this session, as Claude's sessions get one. Made at its first
+// launch that finds them, since an agent is launched again for each turn. No other session gets it. null: there is none,
+// and the program loads what it needs again.
+async function agentCaches(sessionDir: string, runDir: string, home: string, gates: GateSandbox): Promise<string | null> {
+  const dir = join(sessionDir, "caches");
   if (!lstatSync(dir, { throwIfNoEntry: false })) {
     const caches = gates.runCaches?.(runDir) ?? [];
     if (caches.length === 0) return null;
     // A copy that fails is not tried at each turn: the empty folder stays.
-    const made = await makeSessionHome(base, home, caches, []).catch(() => null);
+    const made = await makeSessionHome(sessionDir, home, caches, []).catch(() => null);
     if (made === null) mkdirSync(join(dir, "home"), { recursive: true });
     else renameSync(made.root, dir);
   }
@@ -189,6 +246,8 @@ async function agentCaches(runDir: string, home: string, gates: GateSandbox): Pr
 
 interface Places {
   run_dir: string;
+  // Folders in the run folder that this session does not see.
+  hide: readonly string[];
   home: string;
   caches: string | null;
   program: { from: string; to: string } | null;
@@ -208,7 +267,8 @@ export function agentSandboxArgs(options: StartSessionOptions, ctx: SandboxConte
   return bwrapArgs({
     ...workerHiding(ctx, shown),
     run_dir: places.run_dir,
-    hide_in_run: [SESSION_HOME_DIR, AGENT_HOME_DIR].map((name) => join(places.run_dir, name)).filter(isDir),
+    // "out": the files of earlier sessions and of the gates.
+    hide_in_run: [...[SESSION_HOME_DIR, AGENT_HOME_DIR, ...(out ? [] : [join("out", "session")])].map((name) => join(places.run_dir, name)), ...places.hide].filter(isDir),
     clones,
     protect: [...new Set([...instructions, ...named])].filter((path) => !clones.includes(path)),
     extra_rw: [places.home, ...(places.caches ? [places.caches] : []), ...(out ? [out] : [])],
@@ -229,9 +289,24 @@ function exitWithin(child: ChildProcessWithoutNullStreams, ms: number): Promise<
   return Promise.race([new Promise<boolean>((resolve) => child.once("exit", () => resolve(true))), sleep(ms, undefined, { ref: false }).then(() => ended(child))]);
 }
 
-// The direct child of bwrap is the first process of the sandbox. The kernel ends every other one with it, and bwrap
-// returns only when they are gone, so nothing of the session is left after the exit of bwrap.
-async function endSandbox(child: ChildProcessWithoutNullStreams, runDir: string, graceMs: number): Promise<void> {
+// The direct child of bwrap is the first process of the sandbox, and the kernel ends every other one with it. But that one
+// tells bwrap of the end before it ends itself, so bwrap can be gone while a process of the session still writes.
+// sessionDir: mounted in this sandbox only. Rejects when something is left.
+async function endSandbox(child: ChildProcessWithoutNullStreams, sessionDir: string, graceMs: number): Promise<void> {
+  await endBwrap(child, graceMs);
+  const left = await runProcessesGone("none", sessionDir, END_MS);
+  if (left?.length === 0) return;
+  for (const { pid } of left ?? []) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Gone already.
+    }
+  }
+  throw new Error(left === null ? "the runner cannot see whether a process of the agent is left" : `${left.length} processes of the agent did not end: ${[...new Set(left.map(({ name }) => name))].slice(0, 5).join(", ")}`);
+}
+
+async function endBwrap(child: ChildProcessWithoutNullStreams, graceMs: number): Promise<void> {
   if (ended(child) || child.pid === undefined) return;
   child.stdin.end();
   if (await exitWithin(child, graceMs)) return;
@@ -245,7 +320,6 @@ async function endSandbox(child: ChildProcessWithoutNullStreams, runDir: string,
   if (await exitWithin(child, END_MS)) return;
   child.kill("SIGKILL");
   await exitWithin(child, END_MS);
-  await runProcessesGone("", runDir, END_MS);
 }
 
 /** Starts the program of an agent, all of it in a sandbox of its own, with the login proxy beside it. */
@@ -268,7 +342,7 @@ export function createAgentLauncher(options: AgentLauncherOptions): LaunchAgent 
       }),
   };
 
-  return async (profile, start) => {
+  return async (profile, start, name) => {
     if (profile.name === "claude") throw new Error("Claude Code has a driver of its own");
     const agent = profile.name;
     const title = AGENT_TITLES[agent];
@@ -280,6 +354,7 @@ export function createAgentLauncher(options: AgentLauncherOptions): LaunchAgent 
     if ("problem" in found) throw new Error(found.problem);
     const login = await logins[agent].current();
     if ("problem" in login) throw new Error(login.problem);
+    if (!/^[a-z0-9][a-z0-9-]{0,99}$/.test(name)) throw new Error("the home folder of the session has no valid name");
     if (start.run_dir === undefined) throw new Error(`a session of ${title} needs the folder of its run`);
     const runDir = real(start.run_dir);
     const cwd = real(start.cwd);
@@ -299,16 +374,21 @@ export function createAgentLauncher(options: AgentLauncherOptions): LaunchAgent 
       await Promise.all([model?.close(), net?.close()]);
     };
     try {
-      const agentDir = agentHome(runDir, agent);
-      const cacheDir = start.shell_home?.dir ?? (start.workspace ? await agentCaches(runDir, real(context.home), gates) : null);
+      const clones = [...new Set([cwd, ...(start.git_clones ?? []), ...(start.workspace ? (start.workspace.clones ?? [start.workspace.root]) : [])].map(real))];
+      const planted = plantedSettings(runDir, agent, host.settings, clones);
+      const hide = start.workspace === undefined ? planted : [];
+      if (hide.length > 0) options.log?.(`a session that only reads does not see ${host.settings} of the clone, which an earlier session of the run made`);
+      const sessionDir = ownFolder(runDir, AGENT_HOME_DIR, agent, name);
+      const agentDir = await agentHome(sessionDir, host.conversations);
+      const cacheDir = start.shell_home?.dir ?? (start.workspace ? await agentCaches(sessionDir, runDir, real(context.home), gates) : null);
       const modelSocket = socket("agent-key");
-      model = await startModelProxy({ socket: modelSocket, token, ids, host: host.host, allow: host.allow, login: logins[agent], ...(options.log ? { log: options.log } : {}), ...(options.plain_target ? { plain_target: options.plain_target } : {}) });
+      model = await startModelProxy({ socket: modelSocket, token, host: host.host, allow: host.allow, headers: host.headers, model: host.model, probe: host.probe, login: logins[agent], ...(options.log ? { log: options.log } : {}), ...(options.plain_target ? { plain_target: options.plain_target } : {}) });
       // A proxy of its own, without the exceptions of BRT_SANDBOX_GATE_ALLOW: those are for the gates.
       if (gate_network && repoNetwork(runDir)) net = await startGateProxy(socket("agent-net"), options.public_net ?? {});
       const hiding = workerHiding(context, []);
       const hidden = [hiding.home, hiding.state_dir, ...hiding.hide_late, ...hiding.hidden_dirs, real("/tmp"), "/run"].some((dir) => within(dir, found.path));
       const bound = hidden ? { from: found.path, to: join(PROGRAM, agent) } : null;
-      const args = agentSandboxArgs(start, context, { run_dir: runDir, home: agentDir, caches: cacheDir, program: bound, model_socket: modelSocket, net_socket: net?.socket ?? null });
+      const args = agentSandboxArgs(start, context, { run_dir: runDir, hide, home: agentDir, caches: cacheDir, program: bound, model_socket: modelSocket, net_socket: net?.socket ?? null });
       const toolLinks = [...new Set([...(context.home_read ?? []), ...(start.home_read ?? [])])].flatMap((rel): [string, string][] => {
         const copy = cacheDir === null ? null : join(cacheDir, rel);
         if (copy !== null && isDir(copy)) return [[rel, copy]];
@@ -338,10 +418,11 @@ export function createAgentLauncher(options: AgentLauncherOptions): LaunchAgent 
       const session: AgentProcess = {
         child,
         cwd,
-        stop: () => (stopping ??= endSandbox(child, runDir, options.grace_ms ?? GRACE_MS).finally(release)),
+        stop: () => (stopping ??= endSandbox(child, sessionDir, options.grace_ms ?? GRACE_MS).finally(release)),
         login_problem: () => proxy.problem(),
+        model_use: () => proxy.use(),
       };
-      child.once("exit", () => void session.stop());
+      child.once("exit", () => void session.stop().catch(() => undefined));
       return session;
     } catch (err) {
       await release();

@@ -46,9 +46,11 @@ describe("the login proxy", () => {
     proxy = await startModelProxy({
       socket,
       token: TOKEN,
-      ids: { user: "fake-user", team: "fake-team" },
       host: "model.example",
       allow: ["GET /v1/models", "POST /v1/responses"],
+      headers: { pass: ["accept", "content-type", "x-model"], fixed: { "x-kind": "cli" }, user: ["x-userid"] },
+      model: { request: "POST /v1/responses", max: 100 },
+      probe: "/v1/probe",
       login: { current: async () => good(), refused: async () => ({ problem: "log in again" }), ...login },
       log: (message) => logs.push(message),
       plain_target: { host: "127.0.0.1", port: (upstream.address() as { port: number }).port },
@@ -71,22 +73,22 @@ describe("the login proxy", () => {
       client.on("data", (chunk) => (out += chunk.toString())).on("close", () => resolve(out)).on("error", () => resolve(out));
     });
 
-  it("puts the key and the ids of the account in place of the made-up ones, and drops cookies and hop headers", async () => {
+  it("puts in the key and the headers of the login, and passes on only the headers on its list", async () => {
     await start();
     onRequest = (_req, res) => void res.writeHead(200, { "set-cookie": "a=b", "x-echo": `Bearer ${KEY}`, "alt-svc": "h3", "x-ok": "1" }).end("answer");
-    const answer = await send("POST", "/v1/responses?a=1", { cookie: "c=d", "x-userid": "fake-user", "x-team": "fake-team", "x-drop": "1", connection: "x-drop", "proxy-authorization": "x", "x-forwarded-for": "1", "x-api-key": "x" }, "hello");
+    const answer = await send("POST", "/v1/responses", { cookie: "c=d", "x-userid": "fake-user", "x-kind": "wrong", "x-model": "m1", "x-unknown": "1", accept: "x", connection: "accept", "accept-encoding": "gzip", "proxy-authorization": "x", "x-forwarded-for": "1", "x-api-key": "x" }, "hello");
     expect(answer).toMatchObject({ status: 200, text: "answer", headers: { "x-ok": "1" } });
     for (const name of ["set-cookie", "x-echo", "alt-svc"]) expect(answer.headers).not.toHaveProperty(name);
     expect(seen).toHaveLength(1);
-    expect(seen[0]).toMatchObject({ method: "POST", url: "/v1/responses?a=1", body: "hello", headers: { authorization: `Bearer ${KEY}`, host: "model.example", "x-userid": "real-user", "x-team": "real-team", "content-length": "5" } });
-    for (const name of ["cookie", "x-drop", "proxy-authorization", "x-forwarded-for", "x-api-key"]) expect(seen[0]?.headers).not.toHaveProperty(name);
+    expect(seen[0]).toMatchObject({ method: "POST", url: "/v1/responses", body: "hello" });
+    expect({ ...seen[0]?.headers, connection: "" }).toEqual({ connection: "", authorization: `Bearer ${KEY}`, host: "model.example", "x-userid": "real-user", "x-kind": "cli", "x-model": "m1", "accept-encoding": "identity", "content-length": "5" });
     expect(statSync(socket).mode & 0o777).toBe(0o600);
   });
 
   it("refuses every other token, path and method, and says which path once", async () => {
     await start();
     for (const authorization of [`Bearer ${TOKEN}x`, TOKEN, "", `Bearer ${KEY}`]) expect((await send("GET", "/v1/models", { authorization })).status).toBe(403);
-    for (const [method, path] of [["GET", "/v1/user"], ["DELETE", "/v1/models"], ["GET", "/v1/models/"], ["GET", "//v1/models"], ["GET", "/v1/../v1/models"], ["GET", "/v1/%6dodels"], ["GET", "http://other.example/v1/models"], ["GET", "/v1/models?a=1?b"], ["GET", "/v1/models?a=<"], ["GET", "/v1/user"]] as const) {
+    for (const [method, path] of [["GET", "/v1/user"], ["DELETE", "/v1/models"], ["GET", "/v1/models/"], ["GET", "//v1/models"], ["GET", "/v1/../v1/models"], ["GET", "/v1/%6dodels"], ["GET", "http://other.example/v1/models"], ["GET", "/v1/models?a=1"], ["GET", "/v1/user"]] as const) {
       expect((await send(method, path)).status, `${method} ${path}`).toBe(404);
     }
     expect(seen).toEqual([]);
@@ -118,6 +120,72 @@ describe("the login proxy", () => {
     await expect.poll(async () => (await send("GET", "/v1/models")).status).toBe(200);
   });
 
+  it("holds no more than its limit for all open requests together", async () => {
+    await start({ max_held_bytes: 10 });
+    const waiting: (() => void)[] = [];
+    onRequest = (_req, res) => void waiting.push(() => res.end("ok"));
+    const first = send("POST", "/v1/responses", {}, "x".repeat(8));
+    await expect.poll(() => seen.length).toBe(1);
+    expect((await send("POST", "/v1/responses", {}, "x".repeat(3))).status).toBe(503);
+    waiting[0]?.();
+    expect((await first).status).toBe(200);
+    onRequest = (_req, res) => void res.end("ok");
+    expect((await send("POST", "/v1/responses", {}, "x".repeat(8))).status).toBe(200);
+  });
+
+  it("passes on only so many requests to the model", async () => {
+    await start({ model: { request: "POST /v1/responses", max: 2 } });
+    const all = [];
+    for (let i = 0; i < 4; i += 1) all.push((await send("POST", "/v1/responses", {}, "x")).status);
+    expect(all).toEqual([200, 200, 400, 400]);
+    expect((await send("GET", "/v1/models")).status).toBe(200);
+    expect(proxy.use().requests).toBe(2);
+    expect(logs).toEqual([expect.stringContaining("no more requests to the model")]);
+  });
+
+  it("counts the usage that the answers of the host tell, in a stream cut anywhere and in one object", async () => {
+    await start();
+    const usage = { input_tokens: 100, input_tokens_details: { cached_tokens: 5 }, output_tokens: 7, cost_in_usd_ticks: 5e9 };
+    const stream = `event: response.created\ndata: ${JSON.stringify({ type: "response.created", response: { usage: null } })}\n\nevent: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: { output: "é \"usage\"", usage } })}\n\n`;
+    onRequest = async (_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const byte of Buffer.from(stream)) res.write(Buffer.from([byte]));
+      res.end();
+    };
+    expect((await send("POST", "/v1/responses", {}, "x")).text).toBe(stream);
+    expect(proxy.use()).toEqual({ requests: 1, counted: 1, input_tokens: 100, output_tokens: 7, cost_usd: 0.5 });
+    onRequest = (_req, res) => void res.end(JSON.stringify({ object: "response", usage: { input_tokens: 1, output_tokens: 1 } }));
+    await send("POST", "/v1/responses", {}, "x");
+    onRequest = (_req, res) => void res.end('data: {"type":"response.completed","usage"');
+    await send("POST", "/v1/responses", {}, "x");
+    expect(proxy.use()).toEqual({ requests: 3, counted: 2, input_tokens: 101, output_tokens: 8, cost_usd: 0.5 });
+  });
+
+  it("does not take a 401 for the end of the login when the host accepts the login in a request of its own", async () => {
+    const asked: string[] = [];
+    await start({}, { refused: async (key) => (asked.push(key), { problem: "log in again" }) });
+    onRequest = (req, res) => void res.writeHead(req.url === "/v1/probe" ? 200 : 401).end("no");
+    for (let i = 0; i < 3; i += 1) {
+      const answer = await send("POST", "/v1/responses", { "x-model": "wrong" }, "x");
+      expect(answer.status).toBe(400);
+      expect(answer.text).not.toContain("log in");
+    }
+    expect(asked).toEqual([]);
+    expect(proxy.problem()).toBeNull();
+    const probes = seen.filter((one) => one.url === "/v1/probe");
+    expect(probes).toHaveLength(1);
+    expect(probes[0]?.headers).not.toHaveProperty("x-model");
+  });
+
+  it("renews nothing when it cannot tell whether the login is good", async () => {
+    const asked: string[] = [];
+    await start({}, { refused: async (key) => (asked.push(key), { problem: "log in again" }) });
+    onRequest = (req, res) => void (req.url === "/v1/probe" ? req.socket.destroy() : res.writeHead(401).end());
+    expect((await send("GET", "/v1/models")).status).toBe(502);
+    expect(asked).toEqual([]);
+    expect(proxy.problem()).toBeNull();
+  });
+
   it("passes a stream on as it comes, and ends the request upstream when the client goes away", async () => {
     await start();
     let gone = false;
@@ -146,7 +214,7 @@ describe("the login proxy", () => {
     await start({}, { refused: async (key) => (asked.push(key), next) });
     onRequest = (req, res) => void (req.headers.authorization === `Bearer ${KEY}` ? res.writeHead(401, { "www-authenticate": KEY }).end(`bad ${KEY}`) : res.end("ok"));
     expect(await send("POST", "/v1/responses", {}, "hello")).toMatchObject({ status: 200, text: "ok" });
-    expect(seen.map((one) => one.body)).toEqual(["hello", "hello"]);
+    expect(seen.map((one) => [one.url, one.body])).toEqual([["/v1/responses", "hello"], ["/v1/probe", ""], ["/v1/responses", "hello"]]);
     expect(proxy.problem()).toBeNull();
     next = { problem: "log in again" };
     const refused = await send("GET", "/v1/models");
