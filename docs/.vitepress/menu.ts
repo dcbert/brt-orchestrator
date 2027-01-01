@@ -80,6 +80,7 @@ export const menu: Group[] = [
       { text: "Overview", link: "/architecture" },
       { text: "Protocol between server and runner", link: "/architecture/protocol" },
       { text: "Claude Code sessions", link: "/architecture/sessions" },
+      { text: "Other coding agents", link: "/architecture/coding-agents" },
       { text: "Machines and the queue", link: "/architecture/fleet" },
       { text: "Pipeline of a ticket run", link: "/architecture/run-pipeline" },
       { text: "What the server knows", link: "/architecture/trust" },

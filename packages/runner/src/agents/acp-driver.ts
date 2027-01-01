@@ -1,0 +1,387 @@
+import { randomBytes } from "node:crypto";
+import { POLICY_DENIED, RESUME_FAILED, type DriverSession, type SessionDriver, type StartSessionOptions } from "@brt/testkit";
+import { errorText } from "../runs/run-state.ts";
+import { OutputQueue } from "../session/output-queue.ts";
+import { AcpConnection, AcpError, fields, type Fields } from "./acp-connection.ts";
+import { ACP_SESSION, ACP_TURN, ACP_UPDATE, toolUpdate, turnCostUsd, type AcpTurn, type CutReason } from "./acp-mapper.ts";
+import type { AgentProcess, AgentProfile, LaunchAgent } from "./agent-process.ts";
+import { agentTitle } from "./profiles.ts";
+
+const PROTOCOL = 1;
+export const ACP_TIMES = {
+  launch_ms: 60_000,
+  // One call of the handshake.
+  call_ms: 60_000,
+  // From session/cancel to the end of the turn.
+  interrupt_ms: 15_000,
+  stop_ms: 10_000,
+};
+export type AcpTimes = typeof ACP_TIMES;
+
+// A session that goes on with an earlier conversation has an id of its own in BRT. The agent keeps its id, so the new
+// one is that id with a mark.
+const MARK = "~";
+const AGENT_SESSION_ID = /^[A-Za-z0-9._:-]{1,150}$/;
+const agentSessionOf = (id: string): string => id.split(MARK)[0] ?? "";
+const MODEL = /^[A-Za-z0-9][\w.:/@[\]-]*$/;
+
+interface Prompt {
+  text: string;
+  uuid: string | undefined;
+  cut: CutReason | null;
+  sent: boolean;
+  denied: boolean;
+  calls: number;
+  // Ends the wait for the answer to the prompt: null when there will be none, or the reason to end the session.
+  settle: (failure: Error | null) => void;
+}
+
+interface Link {
+  process: AgentProcess;
+  rpc: AcpConnection;
+  capabilities: Fields;
+  version: string | undefined;
+}
+
+/**
+ * One session of an agent that speaks the Agent Client Protocol.
+ *
+ * The agent runs only during a turn. Its process is stopped before the end of the turn is reported, and the next prompt
+ * starts it again with the same conversation. So nothing that the agent left behind can change the clone while the gates
+ * read it, and a session that waits for a person holds no memory.
+ */
+class AcpSession implements DriverSession {
+  readonly messages = new OutputQueue();
+  private readonly profile: AgentProfile;
+  private readonly launch: LaunchAgent;
+  private readonly options: StartSessionOptions;
+  private readonly times: AcpTimes;
+  private readonly title: string;
+  private readonly finished: Promise<void>;
+  private readonly halt = new AbortController();
+  private readonly prompts: Prompt[] = [];
+  private wake: (() => void) | null = null;
+  private current: Prompt | null = null;
+  private link: Link | null = null;
+  // The id that the agent knows the conversation by.
+  private conversation: string | null = null;
+  private announced = false;
+  private readonly shells = new Set<string>();
+  private spent = 0;
+  private costKnown = true;
+
+  constructor(launch: LaunchAgent, profile: AgentProfile, options: StartSessionOptions, times: AcpTimes) {
+    this.launch = launch;
+    this.profile = profile;
+    this.options = options;
+    this.times = times;
+    this.title = agentTitle(profile.name);
+    this.send(options.resume?.prompt ?? options.prompt, options.prompt_uuid);
+    this.finished = this.run();
+  }
+
+  send(text: string, uuid?: string): void {
+    this.prompts.push({ text, uuid, cut: null, sent: false, denied: false, calls: 0, settle: () => undefined });
+    this.wake?.();
+  }
+
+  async interrupt(): Promise<void> {
+    const open = this.current ?? this.prompts[0];
+    if (open !== undefined) this.cut(open, "interrupt");
+  }
+
+  async stop(): Promise<void> {
+    this.halt.abort();
+    this.wake?.();
+    this.link?.rpc.fail("the session was stopped");
+    await this.finished;
+  }
+
+  private async run(): Promise<void> {
+    let failure: Error | undefined;
+    try {
+      while (!this.halt.signal.aborted) {
+        const next = this.prompts.shift();
+        if (next === undefined) {
+          await new Promise<void>((resolve) => (this.wake = resolve));
+          this.wake = null;
+          continue;
+        }
+        this.current = next;
+        await this.turn(next);
+        this.current = null;
+      }
+    } catch (err) {
+      failure = err instanceof Error ? err : new Error(String(err));
+    }
+    this.current = null;
+    try {
+      await this.disconnect();
+    } catch (err) {
+      failure ??= err as Error;
+    }
+    this.messages.end(this.halt.signal.aborted ? undefined : failure);
+  }
+
+  private async turn(prompt: Prompt): Promise<void> {
+    const began = performance.now();
+    const ended = (rest: Partial<AcpTurn>): void => {
+      const turn: AcpTurn = { ...rest, sent: prompt.sent, model_calls: prompt.calls, duration_ms: performance.now() - began };
+      if (prompt.cut !== null) turn.cut = prompt.cut;
+      if (prompt.denied) turn.denied = true;
+      if (prompt.uuid !== undefined) turn.user_message_uuid = prompt.uuid;
+      const cost = turnCostUsd(turn);
+      if (cost === null) this.costKnown = false;
+      else this.spent += cost;
+      this.messages.push({ type: ACP_TURN, ...turn });
+    };
+    const refused = this.overBudget();
+    if (refused !== null) return ended({ refused });
+    const link = await this.connect(prompt);
+    const answer = prompt.cut === null ? await this.ask(link, prompt) : {};
+    const login_problem = link.process.login_problem?.() ?? null;
+    await this.disconnect();
+    this.checkFiles();
+    ended({ ...answer, ...(login_problem === null ? {} : { login_problem }) });
+  }
+
+  private overBudget(): string | null {
+    const max = this.options.limits.max_cost_usd;
+    if (max === undefined) return null;
+    if (this.spent >= max) return `the session has used $${this.spent.toFixed(2)} of its $${max.toFixed(2)}, so the runner did not send this message to ${this.title}`;
+    return this.costKnown ? null : `${this.title} did not say what an earlier turn cost, so the limit of $${max.toFixed(2)} cannot be kept and the runner did not send this message`;
+  }
+
+  // Waits for the work, at most ms, and not after a stop.
+  private limited<T>(work: Promise<T>, ms: number, late: string): Promise<T> {
+    const { signal } = this.halt;
+    return new Promise((resolve, reject) => {
+      const stopped = () => reject(new Error("the session was stopped"));
+      const timer = setTimeout(() => reject(new Error(late)), ms);
+      if (signal.aborted) stopped();
+      signal.addEventListener("abort", stopped, { once: true });
+      void work.then(resolve, reject).finally(() => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", stopped);
+      });
+    });
+  }
+
+  private call(link: Link, method: string, params: Fields): Promise<Fields> {
+    return link.rpc.request(method, params, this.times.call_ms);
+  }
+
+  // The agent, logged in, with the conversation of this session open.
+  private async connect(prompt: Prompt): Promise<Link> {
+    if (this.conversation !== null) {
+      const link = await this.start();
+      try {
+        await this.load(link, this.conversation);
+      } catch (err) {
+        throw new Error(`the conversation with ${this.title} could not be opened again: ${errorText(err)}`, { cause: err });
+      }
+      return link;
+    }
+    const { resume } = this.options;
+    if (resume !== undefined && !this.announced) {
+      const link = await this.start();
+      try {
+        const earlier = agentSessionOf(resume.session_id);
+        if (!AGENT_SESSION_ID.test(earlier)) throw new Error("its id is not valid");
+        const model = await this.load(link, earlier);
+        this.conversation = earlier;
+        this.announce(link, `${earlier}${MARK}${randomBytes(4).toString("hex")}`, model);
+        return link;
+      } catch (err) {
+        if (this.halt.signal.aborted) throw err;
+        await this.disconnect();
+        this.messages.push({ type: RESUME_FAILED, reason: errorText(err) });
+        prompt.text = this.options.prompt;
+      }
+    }
+    const link = await this.start();
+    const opened = await this.call(link, "session/new", { cwd: link.process.cwd, mcpServers: [] });
+    const id = opened.sessionId;
+    if (typeof id !== "string" || !AGENT_SESSION_ID.test(id)) throw new Error(`${this.title} gave its session no valid id`);
+    this.conversation = id;
+    this.announce(link, id, await this.chooseModel(link, id, opened));
+    return link;
+  }
+
+  private async start(): Promise<Link> {
+    const { model } = this.options;
+    if (model !== undefined && !MODEL.test(model)) throw new Error(`"${model}" is not a valid name of a model`);
+    const launching = this.launch(this.profile, this.options);
+    let process: AgentProcess;
+    try {
+      process = await this.limited(launching, this.times.launch_ms, `${this.title} did not start within ${this.times.launch_ms / 1000} s`);
+    } catch (err) {
+      void launching.then((late) => late.stop()).catch(() => undefined);
+      throw err;
+    }
+    const rpc = new AcpConnection(process.child, this.title, {
+      notification: (method, params) => this.notified(method, params),
+      request: (method, params) => (method === "session/request_permission" ? this.permission(params) : undefined),
+    });
+    const link: Link = { process, rpc, capabilities: {}, version: undefined };
+    this.link = link;
+    if (this.halt.signal.aborted) throw new Error("the session was stopped");
+    const hello = await this.call(link, "initialize", { protocolVersion: PROTOCOL, clientCapabilities: {} });
+    if (hello.protocolVersion !== PROTOCOL) throw new Error(`${this.title} speaks version ${String(hello.protocolVersion)} of the Agent Client Protocol, and the runner speaks version ${PROTOCOL}`);
+    link.capabilities = fields(hello.agentCapabilities);
+    const version = fields(hello.agentInfo).version ?? fields(hello._meta).agentVersion;
+    if (typeof version === "string") link.version = version.slice(0, 100);
+    if (this.profile.auth_method !== undefined) {
+      try {
+        await this.call(link, "authenticate", { methodId: this.profile.auth_method });
+      } catch (err) {
+        if (err instanceof AcpError) throw new Error(`${this.title} did not accept its login on this worker: ${err.message}`, { cause: err });
+        throw err;
+      }
+    }
+    return link;
+  }
+
+  // Returns the model.
+  private async load(link: Link, id: string): Promise<string | undefined> {
+    const method = fields(link.capabilities.sessionCapabilities).resume !== undefined ? "session/resume" : link.capabilities.loadSession === true ? "session/load" : null;
+    if (method === null) throw new Error(`${this.title} cannot go on with a conversation`);
+    return this.chooseModel(link, id, await this.call(link, method, { sessionId: id, cwd: link.process.cwd, mcpServers: [] }));
+  }
+
+  // The model is named when the agent starts. An agent that goes on with another one is asked once more, and the session
+  // ends when that does not help: another model has another price.
+  private async chooseModel(link: Link, sessionId: string, opened: Fields): Promise<string | undefined> {
+    const { model } = this.options;
+    const now = currentModel(opened);
+    if (model === undefined || now === model) return now;
+    const known = knownModels(opened);
+    const has = known.length > 0 ? `. It has: ${known.join(", ")}` : "";
+    if (known.length > 0 && !known.includes(model)) throw new Error(`${this.title} has no model "${model}" for the login of this worker${has}`);
+    let changed: Fields;
+    try {
+      changed = await this.call(link, "session/set_config_option", { sessionId, configId: "model", value: model });
+    } catch (err) {
+      if (!(err instanceof AcpError)) throw err;
+      throw new Error(`${this.title} did not take the model "${model}": ${err.message}${has}`, { cause: err });
+    }
+    if (currentModel(changed) !== model) throw new Error(`${this.title} did not take the model "${model}"${has}`);
+    return model;
+  }
+
+  private announce(link: Link, id: string, model: string | undefined): void {
+    this.announced = true;
+    this.messages.push({ type: ACP_SESSION, session_id: id, agent_version: link.version, model, cwd: this.options.cwd, permission_mode: "always-approve" });
+  }
+
+  private async ask(link: Link, prompt: Prompt): Promise<Partial<AcpTurn>> {
+    const settled = new Promise<Partial<AcpTurn>>((resolve, reject) => {
+      prompt.settle = (failure) => (failure === null ? resolve({}) : reject(failure));
+    });
+    this.shells.clear();
+    prompt.sent = true;
+    const answer = link.rpc.request("session/prompt", { sessionId: this.conversation, prompt: [{ type: "text", text: prompt.text }] }).then(
+      (result) => ({ result }),
+      (err: unknown) => {
+        if (err instanceof AcpError) return { error: { code: err.code, message: err.message } };
+        throw err;
+      },
+    );
+    return Promise.race([answer, settled]);
+  }
+
+  private cut(prompt: Prompt, reason: CutReason): void {
+    if (prompt.cut !== null) return;
+    prompt.cut = reason;
+    if (!prompt.sent) return;
+    this.link?.rpc.notify("session/cancel", { sessionId: this.conversation });
+    setTimeout(() => prompt.settle(null), this.times.interrupt_ms).unref();
+  }
+
+  private notified(method: string, params: Fields): void {
+    const prompt = this.current;
+    // Grok sends what ACP has no update for under a method of its own.
+    if (method !== "session/update" && !/^_?x\.ai\/session_notification$/.test(method)) return;
+    if (prompt?.sent !== true || params.sessionId !== this.conversation) return;
+    const update = fields(params.update);
+    this.messages.push({ type: ACP_UPDATE, update });
+    if (update.sessionUpdate === "response_completed") prompt.calls++;
+    const max = this.options.limits.max_turns;
+    if (max !== undefined && update.sessionUpdate === "tool_call" && prompt.calls >= max) this.cut(prompt, "max_turns");
+    const tool = toolUpdate(update);
+    if (tool === null) return;
+    if (tool.shell) this.shells.add(tool.id);
+    if (!tool.done || !this.shells.delete(tool.id)) return;
+    try {
+      this.checkFiles();
+    } catch (err) {
+      prompt.settle(err as Error);
+    }
+  }
+
+  // The check of the guarded files. It throws the reason when the session may not go on.
+  private checkFiles(): void {
+    let reason: string | null;
+    try {
+      reason = this.options.after_bash?.({ backgrounded: false }) ?? null;
+    } catch (err) {
+      reason = `the check of the protected files failed: ${errorText(err)}`;
+    }
+    if (reason !== null) throw new Error(reason);
+  }
+
+  private permission(params: Fields): Fields {
+    const write = this.options.workspace !== undefined;
+    const choices = Array.isArray(params.options) ? params.options.map(fields) : [];
+    const find = (kind: string) => choices.find((choice) => choice.kind === kind)?.optionId;
+    const option = write ? (find("allow_once") ?? find("allow_always")) : (find("reject_once") ?? find("reject_always"));
+    const call = fields(params.toolCall);
+    if (!write || option === undefined) {
+      if (this.current !== null) this.current.denied = true;
+      const name = fields(fields(call._meta)["x.ai/tool"]).name ?? call.kind ?? call.title;
+      this.messages.push({
+        type: POLICY_DENIED,
+        name: typeof name === "string" ? name.slice(0, 200) : "unknown",
+        reason: write ? "the agent asked for a permission in a way that the runner cannot answer" : "this session is read-only, so the runner allows no call that asks for a permission",
+        ...(typeof call.toolCallId === "string" ? { tool_use_id: call.toolCallId } : {}),
+      });
+    }
+    return { outcome: option === undefined ? { outcome: "cancelled" } : { outcome: "selected", optionId: option } };
+  }
+
+  // Ends the process of the agent and everything it started.
+  private async disconnect(): Promise<void> {
+    const link = this.link;
+    if (link === null) return;
+    this.link = null;
+    link.rpc.fail("the agent was stopped");
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`${this.title} did not stop within ${this.times.stop_ms / 1000} s`)), this.times.stop_ms)));
+    try {
+      await Promise.race([link.process.stop(), late]);
+    } catch (err) {
+      link.process.child.kill("SIGKILL");
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+const modelOption = (answer: Fields): Fields => (Array.isArray(answer.configOptions) ? answer.configOptions.map(fields).find((option) => option.id === "model") : undefined) ?? {};
+
+function currentModel(answer: Fields): string | undefined {
+  const model = modelOption(answer).currentValue ?? fields(answer.models).currentModelId;
+  return typeof model === "string" ? model : undefined;
+}
+
+function knownModels(answer: Fields): string[] {
+  const { availableModels } = fields(answer.models);
+  const { options } = modelOption(answer);
+  const ids = Array.isArray(availableModels) ? availableModels.map((one) => fields(one).modelId) : Array.isArray(options) ? options.map((one) => fields(one).value) : [];
+  return ids.filter((id): id is string => typeof id === "string").slice(0, 30);
+}
+
+export function createAcpDriver(launch: LaunchAgent, profile: AgentProfile, times: Partial<AcpTimes> = {}): SessionDriver {
+  return { start: (options) => new AcpSession(launch, profile, options, { ...ACP_TIMES, ...times }) };
+}

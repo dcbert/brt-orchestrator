@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { isLocalProject, localRepoRefusal, BASE_NOT_FETCHED, BASE_NOT_FETCHED_HINT, REMOTE_BRANCH_FOUND, type AgentContext, branchPrefix, ticketChangeType, changeRequestWords, splitTicketKey, type Command, type Event, type PreparedRepo, type RemoteBranch, remoteBranchPushText, type RepoGates, type TryCommands, PUSH_LIMITS, cutCommand, taskBranch, type TypedTask } from "@brt/protocol";
+import { DEFAULT_AGENT, isLocalProject, localRepoRefusal, BASE_NOT_FETCHED, BASE_NOT_FETCHED_HINT, REMOTE_BRANCH_FOUND, type AgentContext, branchPrefix, ticketChangeType, changeRequestWords, splitTicketKey, type Command, type Event, type PreparedRepo, type RemoteBranch, remoteBranchPushText, type RepoGates, type TryCommands, PUSH_LIMITS, cutCommand, taskBranch, type TypedTask } from "@brt/protocol";
 import { DEFAULT_TRACKER, createForge, trackerRefusal, type Forge, type ForgeOptions, type TicketRef, type Tracker } from "../forge/adapters.ts";
 import type { RunnerConfig } from "../config.ts";
 import { gitIdentityProblem } from "../delivery/deliver.ts";
@@ -491,6 +491,7 @@ export function runPreparation(ports: RunPreparePorts) {
       rounds_done: [],
       delivery: {},
     };
+    if (command.agent !== undefined && command.agent !== DEFAULT_AGENT) record.agent = command.agent;
     if (command.model) record.model = command.model;
     return startRecord(record, state);
   }

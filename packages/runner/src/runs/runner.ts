@@ -2,8 +2,12 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AT_CAPACITY, COMMAND_SEEN, MEMORY, Id, SHUTTING_DOWN, SpoolState, BASE_NOT_FETCHED, BASE_MERGE_AT_WORK, forgeProjectOf, REMOTE_BRANCH_FOUND, runBranchProblem, PROTOCOL_VERSION, formatLogLine, type LogLevel as ProtocolLogLevel, PREFLIGHT_RUN_ERRORS, TYPED_PUSH_REFUSAL, isLocalProject, REPO_ALIAS_PATTERN, runExistsError, workHoldsSlot, type Command, type Event, type Preflight, type RepoSandbox, type RunKind, type RunnerFrame, type ServerFrame, type Stage, type RepoRemote } from "@brt/protocol";
+import { agentProblem, agentRefusal, AT_CAPACITY, DEFAULT_AGENT, COMMAND_SEEN, MEMORY, Id, SHUTTING_DOWN, SpoolState, BASE_NOT_FETCHED, BASE_MERGE_AT_WORK, forgeProjectOf, REMOTE_BRANCH_FOUND, runBranchProblem, PROTOCOL_VERSION, formatLogLine, type LogLevel as ProtocolLogLevel, PREFLIGHT_RUN_ERRORS, TYPED_PUSH_REFUSAL, isLocalProject, REPO_ALIAS_PATTERN, runExistsError, workHoldsSlot, type AgentName, type AgentRun, type Command, type Event, type MachineAgent, type Preflight, type RepoSandbox, type RunKind, type RunnerFrame, type ServerFrame, type Stage, type RepoRemote } from "@brt/protocol";
 import { RESUME_FAILED, type SessionDriver, type StartSessionOptions } from "@brt/testkit";
+import { createAcpDriver } from "../agents/acp-driver.ts";
+import { AcpMapper } from "../agents/acp-mapper.ts";
+import type { LaunchAgent } from "../agents/agent-process.ts";
+import { AGENT_PROFILES, agentSandboxNote, agentTitle } from "../agents/profiles.ts";
 import { createForge, createTracker, trackerRefusal, type ForgeOptions, type Tracker } from "../forge/adapters.ts";
 import { DEFAULT_PREFLIGHT_INTERVAL_MS, type RunnerConfig } from "../config.ts";
 import { batchEvents } from "../hub/event-guard.ts";
@@ -88,6 +92,12 @@ export interface RunnerOptions {
   repos: RepoMap;
   // Defaults to the Claude Agent SDK driver. Tests pass the fake driver from @brt/testkit.
   driver?: SessionDriver;
+  // The coding agents besides Claude. Absent: Claude only.
+  agents?: {
+    launch: LaunchAgent;
+    // What the hello says of them. Read at each hello and before each start.
+    list: () => readonly MachineAgent[];
+  };
   // Folder whose kit files (.claude/agents, .claude/skills, AGENTS.md, CLAUDE.md) each run workspace gets.
   kit_root?: string | null;
   // Folder with agent-docs/workflow.env, gates.json and hooks/commit-msg, for ticket runs. Defaults to kit_root.
@@ -145,6 +155,15 @@ export function createRunner(options: RunnerOptions): Runner {
   const { config, repos } = options;
   const sandbox = options.sandbox ?? null;
   const driver = options.driver ?? createSdkDriver(sandbox?.sessions ? sandbox.context : null);
+  const agentDrivers = new Map<AgentName, SessionDriver>([["claude", driver]]);
+  if (options.agents) for (const profile of Object.values(AGENT_PROFILES)) agentDrivers.set(profile.name, createAcpDriver(options.agents.launch, profile));
+  // Why this runner does not start a session of this agent for this run, or null.
+  const agentRefused = (agent: AgentName, run: AgentRun): string | null => {
+    const refusal = agentRefusal(agent, run);
+    if (refusal !== null) return refusal;
+    const problem = agentProblem(agent, { agents: options.agents?.list() });
+    return problem === null ? null : `machine ${config.machine_id} cannot run ${agentTitle(agent)}: ${problem}`;
+  };
   const log = options.log ?? ((level: LogLevel, message: string, runId?: string) => console.error(formatLogLine(level, message, runId)));
   const workspaceRoot = options.workspace_root === undefined ? (options.kit_root ?? null) : options.workspace_root;
   const tools = { gh: options.gh ?? "gh", glab: options.glab ?? "glab", twg: options.twg ?? "twg" };
@@ -295,6 +314,7 @@ export function createRunner(options: RunnerOptions): Runner {
       }
       if (remotes.length > 0) hello.repo_remotes = remotes;
       if (claudeCodeVersion) hello.claude_code_version = claudeCodeVersion;
+      if (options.agents) hello.agents = [{ name: "claude", ...(claudeCodeVersion ? { version: claudeCodeVersion } : {}), ready: true }, ...options.agents.list().filter(({ name }) => name !== "claude")];
       const confined = { gates: sandbox?.gates != null, sessions: sandbox?.sessions === true, dedicated_user: config.dedicated_user === true, ...gateSandboxMode(sandbox) };
       if (confined.gates || confined.sessions || confined.dedicated_user) hello.sandbox = confined;
       if (preflight.last !== null) hello.preflight = preflight.last;
@@ -580,7 +600,7 @@ export function createRunner(options: RunnerOptions): Runner {
           }
         }
       }
-      end(live, "error", "the Claude Code session ended without a stop");
+      end(live, "error", `the ${agentTitle(live.agent)} session ended without a stop`);
     } catch (err) {
       end(live, "error", errorText(err));
     }
@@ -618,15 +638,18 @@ export function createRunner(options: RunnerOptions): Runner {
   function startSession(
     runId: string,
     start: StartSessionOptions,
-    meta: { stage: Stage | null; read_only: boolean; ticket: TicketRun | null; source: "human" | "orchestrator"; command?: string },
+    meta: { agent: AgentName; stage: Stage | null; read_only: boolean; ticket: TicketRun | null; source: "human" | "orchestrator"; command?: string },
   ): LiveSession {
     // The hook config sends BRT_RUN_ID back, so the hook listener can tell this session from a terminal one.
     const promptUuid = randomUUID();
-    const session = driver.start({ ...start, prompt_uuid: promptUuid, env: { ...start.env, BRT_RUN_ID: runId } });
+    const agentDriver = agentDrivers.get(meta.agent);
+    if (agentDriver === undefined) throw new Error(`this runner has no ${agentTitle(meta.agent)}`);
+    const session = agentDriver.start({ ...start, prompt_uuid: promptUuid, env: { ...start.env, BRT_RUN_ID: runId } });
     const live: LiveSession = {
       run_id: runId,
       session,
-      mapper: new SessionMapper(),
+      mapper: meta.agent === "claude" ? new SessionMapper() : new AcpMapper(meta.agent),
+      agent: meta.agent,
       heldPrompt: start.resume?.prompt ?? start.prompt,
       fullPrompt: start.prompt,
       promptSource: meta.source,
@@ -694,7 +717,7 @@ export function createRunner(options: RunnerOptions): Runner {
     // Without a workspace the file tools may not write anywhere.
     if (!readOnly) start.workspace = { root: workspace.path, protected: protectedFiles };
     try {
-      const live = startSession(runId, start, { stage: null, read_only: readOnly, ticket: null, source: "human" });
+      const live = startSession(runId, start, { agent: DEFAULT_AGENT, stage: null, read_only: readOnly, ticket: null, source: "human" });
       active.set(runId, live);
     } catch (err) {
       return ended("error", `the Claude Code session could not start: ${errorText(err)}`);
@@ -893,6 +916,11 @@ export function createRunner(options: RunnerOptions): Runner {
       await stopSession(other, "a new session of this stage takes its place", "closed");
     }
     const { record } = run;
+    const agent = record.agent ?? DEFAULT_AGENT;
+    if (command.agent !== undefined && command.agent !== agent) return { ok: false, error: `run ${command.run_id} was started with ${agentTitle(agent)}, so it gets no session of ${agentTitle(command.agent)}` };
+    const unfit = agentRefused(agent, { kind: "ticket", typed: record.typed });
+    if (unfit !== null) return { ok: false, error: unfit };
+    const claude = agent === "claude";
     const commands = command.read_only ? [] : record.repos ? workspaceSessionCommands(record.repos) : sessionGateCommands(record.gates);
     const general = !command.read_only && command.stage === "implement";
     const networkOf = (gates: TicketRecord["gates"]) => sandbox?.gates == null || (sandbox.gate_network && gates?.sandbox?.network !== false);
@@ -904,7 +932,11 @@ export function createRunner(options: RunnerOptions): Runner {
     const gitIndex = general && record.repos === undefined;
     const index = gitIndex ? ` ${GIT_INDEX_NOTE}` : "";
     const shell = readOnlyShellNote({ commands: commands.length > 0, git_index: gitIndex, clones: record.repos !== undefined });
-    const withNotes = (text: string): string =>
+    const agentNotes = (text: string): string => {
+      const notes = agentSandboxNote({ write: !command.read_only, network: networkOf(record.gates) });
+      return command.read_only ? `${text}\n\n${notes}` : `${text}\n\n${notes} ${gatesNote(checks)}${commands.length > 0 ? ` The gate commands are: ${listed}.` : ""}`;
+    };
+    const claudeNotes = (text: string): string =>
       general && sandbox?.sessions
         ? `${text}\n\n${SANDBOXED_SHELL_NOTE} ${gatesNote(checks)}${commands.length > 0 ? ` The gate commands are: ${listed}.` : ""}\n${timeoutNote}`
         : commands.length > 0
@@ -912,18 +944,20 @@ export function createRunner(options: RunnerOptions): Runner {
           : gitIndex
             ? `${text}\n\n${GIT_INDEX_NOTE}\n\n${shell}`
             : `${text}\n\n${shell}`;
+    const withNotes = claude ? claudeNotes : agentNotes;
     const start: StartSessionOptions = { cwd: record.path, model: command.model ?? record.model, limits: command.limits, prompt: withNotes(command.prompt), run_dir: record.run_dir };
     const earlier = command.resume;
     if (earlier !== undefined) {
       if (record.implement_sessions?.includes(earlier.session_id) || record.plan_sessions?.includes(earlier.session_id)) start.resume = { session_id: earlier.session_id, prompt: withNotes(earlier.prompt) };
       else emitFor(command.run_id, null, null, { type: "log", level: "warn", message: resumeFailedText("this machine does not know it as a session of this run") });
     }
-    if (general) start.general_shell = true;
+    if (general && claude) start.general_shell = true;
     start.git_clones = record.repos ? record.repos.map((repo) => repo.path) : [record.path];
-    if (bashTimeout !== null) start.bash_timeout_ms = bashTimeout;
+    if (bashTimeout !== null && claude) start.bash_timeout_ms = bashTimeout;
     let live: LiveSession | null = null;
     // The ids come from this session, never from the input of a tool call.
-    if (command.memory?.tools === true) start.memory = (op, input) => memory.ask(command.run_id, live === null || live.ended || live.stopping ? null : live.mapper.session_id, op, input);
+    // Another agent has no tools for it.
+    if (command.memory?.tools === true && claude) start.memory = (op, input) => memory.ask(command.run_id, live === null || live.ended || live.stopping ? null : live.mapper.session_id, op, input);
     start.after_bash = (call) => afterBash(run, live, call);
     if (!command.read_only) {
       const out = join(record.run_dir, "out", "session");
@@ -931,11 +965,13 @@ export function createRunner(options: RunnerOptions): Runner {
       start.workspace = { root: record.path, protected: record.protected };
       if (record.repos) start.workspace.clones = record.repos.map((repo) => repo.path);
       start.env = { BRT_OUT: out };
-      start.allowed_commands = commands;
+      if (claude) start.allowed_commands = commands;
       const homeOf = (settings: RepoSandbox | undefined): string[] => (settings ? (sandbox?.gates?.homeReads?.(settings) ?? []) : []);
       const repoHome = record.repos ? [...new Set(record.repos.flatMap((repo) => homeOf(repo.gates?.sandbox)))] : homeOf(record.gates?.sandbox);
       if (repoHome.length > 0) start.home_read = repoHome;
-      const caches = general && sandbox?.sessions ? (sandbox.gates?.runCaches?.(record.run_dir) ?? []) : [];
+      // Claude Code keeps the home folder of the runner and only its shell gets this one. The home
+      // folder of another agent, with its caches, is made by its sandbox.
+      const caches = claude && general && sandbox?.sessions ? (sandbox.gates?.runCaches?.(record.run_dir) ?? []) : [];
       if (sandbox && caches.length > 0) {
         try {
           const made = await makeSessionHome(record.run_dir, sandbox.context.home, caches, [...(sandbox.context.home_read ?? []), ...repoHome], {
@@ -962,10 +998,10 @@ export function createRunner(options: RunnerOptions): Runner {
     if (nested.length > 0) start.deny_write = withLinkTargets(record.path, nested.map((rel) => join(record.path, rel)));
     cleanup.beforeSession(run);
     try {
-      live = startSession(command.run_id, start, { stage: command.stage, read_only: command.read_only, ticket: run, source: "orchestrator", command: commandId });
+      live = startSession(command.run_id, start, { agent, stage: command.stage, read_only: command.read_only, ticket: run, source: "orchestrator", command: commandId });
       run.sessions.add(live);
     } catch (err) {
-      return { ok: false, error: `the Claude Code session could not start: ${errorText(err)}` };
+      return { ok: false, error: `the ${agentTitle(agent)} session could not start: ${errorText(err)}` };
     }
     workspaces.touch(command.run_id);
     return { ok: true };
@@ -998,6 +1034,8 @@ export function createRunner(options: RunnerOptions): Runner {
             (why === BASE_NOT_FETCHED && command.allow_unfetched_base === true) ||
             (why === REMOTE_BRANCH_FOUND && (command.from_remote_branch === true || command.branch !== undefined)));
         if (spool.nextSeq(runId) > 0 && !again) return { ok: false, error: runExistsError(runId) };
+        const unfit = agentRefused(command.agent ?? DEFAULT_AGENT, { kind: command.kind, typed: command.kind === "ticket" && command.task !== undefined });
+        if (unfit !== null) return { ok: false, error: unfit };
         const workspace = command.kind === "ticket" ? command.workspace : undefined;
         // A workspace run with a ticket key names no repo: `repo` is the workspace name.
         const source = workspace === undefined ? repos.get(command.repo) : "";

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { RepoGates, type ChangeType, type EnvironmentNote, type Event, type Stage } from "@brt/protocol";
+import { AgentName, RepoGates, type ChangeType, type EnvironmentNote, type Event, type Stage } from "@brt/protocol";
 import type { DeliveryProgress } from "../delivery/deliver.ts";
 import type { LastMerge, MergeProgress } from "../delivery/merge.ts";
 
@@ -85,6 +85,8 @@ export interface TicketRecord {
   // Kit files copied into the clone; sessions may not write them.
   protected: string[];
   model?: string;
+  // The coding agent of the run. Absent: Claude.
+  agent?: AgentName;
   // The repo's entry of gates.json when the run was prepared; null when it has none.
   gates: RepoGates | null;
   rounds_done: number[];
@@ -181,6 +183,8 @@ export function readRecord(runDir: string): TicketRecord | null {
       if (!Array.isArray(record.repos) || typeof record.workspace !== "string") return null;
       for (const repo of record.repos) repo.gates = repo.gates === null ? null : RepoGates.parse(repo.gates);
     }
+    // An agent that this runner does not know must not become Claude.
+    if (record.agent !== undefined && !AgentName.safeParse(record.agent).success) return null;
     record.rounds_done ??= [];
     record.delivery ??= {};
     return record;

@@ -1,9 +1,11 @@
+import { DEFAULT_AGENT } from "@brt/protocol";
 import type { BashCall } from "@brt/testkit";
 import { closeRound, roundGuard, type RoundGuard } from "../gates/gates.ts";
 import { GIT_GUARDED, INSTRUCTIONS_GUARDED, SETTINGS_GUARDED, gitLinks, changedPaths, claudeState, collectLimits, isHashLimit, isMarker, limitNote, isUnreadable, nestedClaude, removeInside, snapshot, topClaudeHash } from "../workspace/guard.ts";
 import type { RepoRecord } from "./run-record.ts";
 import type { ResolvedSandbox } from "../sandbox/sandbox.ts";
 import type { Log } from "../workspace/workspace.ts";
+import { agentTitle } from "../agents/profiles.ts";
 import { rootState } from "./workspace-run.ts";
 import { type EmitFor, type LiveSession, type TicketRun, errorText, nestedNow } from "./run-state.ts";
 
@@ -135,7 +137,7 @@ export function runGuards(ports: RunGuardPorts) {
     const { record } = run;
     if (record.tampered) return;
     record.tampered =
-      `${what}. That could make git or Claude Code run a command outside the sandbox, so the runner runs no more git ` +
+      `${what}. That could make git or ${agentTitle(record.agent ?? DEFAULT_AGENT)} run a command outside the sandbox, so the runner runs no more git ` +
       `commands and starts no session in the workspace of run ${record.run_id}`;
     persist(run);
     emitFor(record.run_id, null, null, { type: "log", level: "error", message: `brt runner: ${record.tampered}` });

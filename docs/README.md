@@ -62,6 +62,7 @@ BRT Orchestrator (short: BRT) is a web control plane for Claude agents that run 
 |---|---|
 | [Protocol between server and runner](architecture/protocol.md) | Frames, events, commands, capabilities, lost connections and lost events. |
 | [Claude Code sessions](architecture/sessions.md) | How Claude Code sessions start, stop, go on and count cost. |
+| [Other coding agents](architecture/coding-agents.md) | How an agent other than Claude runs, with Grok Build as the first one. |
 | [Machines and the queue](architecture/fleet.md) | Enrolment, the choice of a machine, limits, preflight, restarts. |
 | [Pipeline of a ticket run](architecture/run-pipeline.md) | Stages, gate verdict, review, evaluation, delivery, plan, cost limit. |
 | [What the server knows and what it believes](architecture/trust.md) | Which claims of a runner the server believes, and what a false one does. |

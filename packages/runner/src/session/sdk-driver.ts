@@ -6,6 +6,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdir
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { memoryServer } from "./memory-tools.ts";
+import { OutputQueue } from "./output-queue.ts";
 import { POLICY_MESSAGE, WRITE_TOOLS, decideTool, gitIgnores, nodeProbe, type PolicyContext } from "./policy.ts";
 import { HOME_SECRETS, databaseHiding, type SandboxContext } from "../sandbox/sandbox.ts";
 import { ripgrepConfig, withReadOnlyShell, withSafeGitConfig, withSessionExcludes, withoutForgeCredentials } from "../workspace/workspace.ts";
@@ -43,47 +44,6 @@ export class InputQueue implements AsyncIterable<SDKUserMessage> {
         continue;
       }
       if (this.closed) return;
-      await new Promise<void>((resolve) => (this.waiter = resolve));
-    }
-  }
-}
-
-// SDK messages and the policy's own denials, in the order they reached this process.
-class OutputQueue implements AsyncIterable<DriverMessage> {
-  private items: DriverMessage[] = [];
-  private waiter: (() => void) | null = null;
-  private done = false;
-  private error: Error | null = null;
-
-  push(message: DriverMessage): void {
-    if (this.done) return;
-    this.items.push(message);
-    this.wake();
-  }
-
-  end(error?: Error): void {
-    this.done = true;
-    this.error = error ?? null;
-    this.wake();
-  }
-
-  private wake(): void {
-    const waiter = this.waiter;
-    this.waiter = null;
-    waiter?.();
-  }
-
-  async *[Symbol.asyncIterator](): AsyncIterator<DriverMessage> {
-    for (;;) {
-      const next = this.items.shift();
-      if (next) {
-        yield next;
-        continue;
-      }
-      if (this.done) {
-        if (this.error) throw this.error;
-        return;
-      }
       await new Promise<void>((resolve) => (this.waiter = resolve));
     }
   }

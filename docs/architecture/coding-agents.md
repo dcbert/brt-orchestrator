@@ -1,0 +1,81 @@
+# Other coding agents
+
+Claude Code is the default agent and can do every kind of run. **Grok Build is experimental and can only do [typed tasks](run-pipeline.md#typed-task).** A run names its agent when it is made and keeps it: the build, the fixes and the review use the same one. A run without a name uses Claude.
+
+The code is in [`packages/runner/src/agents/`](../../packages/runner/src/agents/). How Claude Code runs is in [Claude Code sessions](sessions.md).
+
+## The layer
+
+BRT talks to such an agent with the [Agent Client Protocol](https://agentclientprotocol.com) (ACP): JSON-RPC, one message per line, over the standard streams of the program.
+
+| Part | Does |
+|---|---|
+| `profiles.ts` | What is special to one agent: arguments, environment, login method |
+| `agent-process.ts` | The contract between the driver and the sandbox |
+| `acp-connection.ts` | JSON-RPC. It ends the session after a line over 16 MiB, a line that is not JSON, or the exit of the program. A request that it does not know gets an error |
+| `acp-driver.ts` | The session: start, messages, interrupt, stop, limits. It has the same interface as the driver of Claude Code |
+| `acp-mapper.ts` | Turns the messages of the agent into the events of BRT |
+
+The server and the pages see the same events for every agent. `session.started` names the agent and its version.
+
+## A session
+
+```mermaid
+sequenceDiagram
+  participant R as Runner
+  participant A as Agent in its sandbox
+  R->>A: start, initialize, authenticate
+  R->>A: session/new, or session/resume
+  R->>A: session/prompt
+  A-->>R: text, tool calls, tokens
+  A-->>R: result with the cost
+  R->>A: end the process
+  R->>R: check the guarded files
+  R->>R: turn.ended
+```
+
+**The agent runs only during a turn.** The runner ends its process before it reports the end of the turn, and starts it again for the next message with `session/resume`. So no command that the agent left in the background can change the clone while the gates read it. And a run that waits for a person uses no memory for the agent.
+
+- **Messages** that come during a turn wait. Each gets a turn of its own.
+- **Interrupt** is `session/cancel`. When the agent does not end its turn in 15 seconds, the runner ends the process. The session stays usable.
+- **Going on with an earlier session** keeps the conversation of the agent. The new session has an id of its own in BRT: the id of the agent, `~` and a mark. When the conversation cannot be opened, a new one starts with the full instruction, and the run gets a warning in its log.
+- **The model** is given when the program starts, and the runner compares it with what the agent says. A model that the agent does not have ends the session with the list of its models.
+- **Time limits:** 60 seconds for the start and for each call of the handshake, 10 seconds for the end of the process. A turn has only the time limit of the session.
+
+## Cost and limits
+
+The agent reports the cost with the result of a turn, also of a cancelled one. BRT has no price table and does not guess: when the cost is missing, the usage is marked `incomplete`. During a turn there are only tokens.
+
+| Limit | What happens |
+|---|---|
+| `max_cost_usd` | Checked after each turn. Above it, or when an earlier cost is not known, the next message is not sent, and the turn ends with `budget_exceeded`. **One turn can go over the limit**, because nothing says the cost while it runs |
+| `max_turns` | The runner counts the model calls of a turn and cancels the turn when the agent wants to go on after the last one. An agent that does not report its model calls has no such limit |
+| `max_wall_ms` | As for Claude: the runner interrupts and stops the session |
+
+## Differences from Claude
+
+| | Claude Code | Another agent |
+|---|---|---|
+| What limits it | A policy for each tool call, and a sandbox around its commands | One sandbox around the whole agent. The runner answers no tool call |
+| Commands | By the policy and the sandbox | Any command, in the sandbox |
+| `git add`, `git stash` | Work | Fail: `.git` is read-only |
+| Time limit of one command | Set by the runner | The agent's own |
+| Check of the guarded files | After each command, before the session goes on | After each command, while the agent goes on, and again after the turn |
+| Memory nodes | Yes, when they are on | No |
+| Subagents | Shown as a tree | Off |
+
+The agent asks for no permission. When a request still comes, the runner allows it in a session that may write. In a review it refuses it, which ends the turn of Grok. Such a turn counts as failed, never as done.
+
+## Sandbox and login
+
+The whole agent runs in a sandbox and never sees the login of the worker; see [Sandbox and policy](sandbox.md).
+
+## Add an agent
+
+1. Add its name and title to `packages/protocol/src/runs/agents.ts`. `agentRefusal` there decides which runs it can do.
+2. Add its profile to `profiles.ts`. The type check fails until it is there. Turn off what runs out of sight: updates, shared processes, subagents, its own memory, questions to a person.
+3. Give the sandbox its program and its login.
+4. Record a real session: a tool call, an interrupt, and a resumed conversation. Remove accounts and ids, and add it to the fixtures of the test kit.
+5. Check the parts that ACP does not fix: where the cost is, whether cached tokens count as input, and what the agent does after a refused permission.
+
+The tests use a small program in the place of the agent (`packages/runner/src/testing/fake-acp-agent.ts`), so they need no model and cost nothing.

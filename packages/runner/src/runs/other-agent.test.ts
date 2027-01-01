@@ -1,0 +1,112 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { Command, MachineAgent } from "@brt/protocol";
+import { fakeLaunch, steps } from "../testing/acp-test-support.ts";
+import { must, waitFor } from "../testing/test-support.ts";
+import { clonePath, hub, makeRunner, ofType, restartRunner, root, stateDir, stopRunner, ticketStart, useTicketFixture } from "../testing/ticket-test-support.ts";
+import type { RunnerOptions } from "./runner.ts";
+
+const READY: MachineAgent = { name: "grok", version: "9.9", ready: true };
+const typed = (over: Partial<Extract<Command, { kind: "ticket" }>> = {}): Command => {
+  const command = ticketStart("r1", { task: { title: "Add ok.txt", text: "Please." }, agent: "grok", ...over });
+  delete (command as { ticket?: unknown }).ticket;
+  return command;
+};
+const session = (over: Partial<Extract<Command, { type: "session.start" }>> = {}): Command => ({ type: "session.start", run_id: "r1", stage: "implement", prompt: steps(["text", "hi"]), read_only: false, limits: {}, agent: "grok", ...over });
+
+describe("a run with another agent", () => {
+  useTicketFixture();
+
+  const agents = (list: MachineAgent[] = [READY]) => {
+    const fake = fakeLaunch(root);
+    return { fake, options: { agents: { launch: fake.launch, list: () => list } } satisfies Partial<RunnerOptions> };
+  };
+  const ended = (count: number) => waitFor(() => ofType("r1", "turn.ended").length === count);
+
+  it("does a typed task: a build that writes, a message, and a review that only reads", async () => {
+    const { fake, options } = agents();
+    const { fake: claude } = makeRunner(undefined, null, options);
+    expect(await hub.command("c1", typed({ model: "fake-2" }))).toMatchObject({ ok: true });
+    const clone = clonePath("r1");
+    expect(await hub.command("c2", session({ memory: { tools: true }, prompt: steps(["write", join(clone, "ok.txt")], ["tool", { id: "t1" }], ["text", "built"]) }))).toMatchObject({ ok: true });
+    await ended(1);
+    expect(readFileSync(join(clone, "ok.txt"), "utf8")).toBe("from the agent\n");
+    expect(ofType("r1", "session.started")[0]).toMatchObject({ agent: "grok", agent_version: "9.9", model: "fake-2", stage: "implement", read_only: false });
+    expect(await hub.command("c3", { type: "session.send", run_id: "r1", session_id: "fake-session-1", text: steps(["text", "again"]), source: "orchestrator" })).toMatchObject({ ok: true });
+    await ended(2);
+
+    expect(await hub.command("c4", session({ stage: "review", read_only: true, prompt: steps(["text", "no blocker"]) }))).toMatchObject({ ok: true });
+    await ended(3);
+    expect(ofType("r1", "session.started")[1]).toMatchObject({ agent: "grok", stage: "review", read_only: true });
+    expect(ofType("r1", "message.assistant").map((event) => event.text)).toEqual(["built", "again", "no blocker"]);
+
+    expect(claude.started).toHaveLength(0);
+    const [build, , review] = fake.launched.map((one) => one.options);
+    expect(build).toMatchObject({ cwd: clone, workspace: { root: clone }, env: { BRT_RUN_ID: "r1" } });
+    for (const key of ["memory", "shell_home", "allowed_commands", "general_shell", "bash_timeout_ms"]) expect(build).not.toHaveProperty(key);
+    expect(build?.prompt).toContain("The gate commands are: ");
+    expect(build?.prompt).not.toContain("Bash");
+    expect(review?.workspace).toBeUndefined();
+    expect(review?.prompt).toContain("the clone is read-only");
+  });
+
+  it("keeps the agent over a restart of the runner", async () => {
+    const first = makeRunner(undefined, null, agents().options);
+    await hub.command("c1", typed());
+    await hub.command("c2", session());
+    await ended(1);
+    await stopRunner(first.runner);
+    expect(JSON.parse(readFileSync(join(stateDir, "runs", "r1", "brt-run.json"), "utf8"))).toMatchObject({ agent: "grok" });
+    const { fake, options } = agents();
+    await restartRunner(undefined, null, options);
+    const again = session({ prompt: "full", resume: { session_id: "fake-session-1", prompt: steps(["text", "still Grok"]) } });
+    delete (again as { agent?: unknown }).agent;
+    expect(await hub.command("c3", again)).toMatchObject({ ok: true });
+    await ended(2);
+    expect(fake.launched).toHaveLength(1);
+    expect(ofType("r1", "message.assistant").at(-1)?.text).toBe("still Grok");
+  });
+
+  it("refuses what the agent or this worker cannot do", async () => {
+    const list = [READY];
+    const { fake, options } = agents(list);
+    makeRunner(undefined, null, options);
+    expect(await hub.command("c1", ticketStart("r1", { agent: "grok" }))).toEqual(expect.objectContaining({ ok: false, error: "Grok Build can only do typed tasks for now" }));
+    expect(await hub.command("c2", { type: "run.start", kind: "prompt", run_id: "r1", repo: "solar", prompt: "x", limits: {}, agent: "grok" })).toMatchObject({ ok: false, error: "Grok Build can only do typed tasks for now" });
+    expect(await hub.command("c3", typed({ agent: "claude" }))).toMatchObject({ ok: true });
+    expect(await hub.command("c4", session())).toMatchObject({ ok: false, error: "run r1 was started with Claude Code, so it gets no session of Grok Build" });
+    list[0] = { name: "grok", ready: false, problem: "it has no login" };
+    expect(await hub.command("c5", typed({ run_id: "r2" }))).toMatchObject({ ok: false, error: "machine m1 cannot run Grok Build: it has no login" });
+    expect(fake.launched).toHaveLength(0);
+  });
+
+  it("refuses it on a runner that has only Claude, and says in the hello what it has", async () => {
+    const { runner } = makeRunner();
+    expect(await hub.command("c1", typed())).toMatchObject({ ok: false, error: "machine m1 cannot run Grok Build: it has no Grok Build" });
+    expect(hub.frames[0]).not.toHaveProperty("agents");
+    await stopRunner(runner);
+    const seen = hub.frames.length;
+    await restartRunner(undefined, null, agents().options);
+    const hello = must(hub.frames.slice(seen).find((frame) => frame.type === "hello"));
+    expect(hello.agents).toEqual([expect.objectContaining({ name: "claude", ready: true }), READY]);
+  });
+
+  it("names the agent when its session ends by itself", async () => {
+    const { options } = agents();
+    makeRunner(undefined, null, options);
+    await hub.command("c1", typed());
+    await hub.command("c2", session({ prompt: steps(["exit", 4]) }));
+    await waitFor(() => ofType("r1", "session.ended").length === 1);
+    expect(ofType("r1", "session.ended")[0]).toMatchObject({ outcome: "error", reason: expect.stringContaining("Grok Build ended unexpectedly (exit code 4)") });
+  });
+
+  it("stops the session when a command changed a guarded file", async () => {
+    makeRunner(undefined, null, agents().options);
+    await hub.command("c1", typed());
+    await hub.command("c2", session({ prompt: steps(["write", join(clonePath("r1"), ".git", "hooks", "pre-commit")], ["tool", { id: "t1" }], ["wait"]) }));
+    await waitFor(() => ofType("r1", "session.ended").length === 1);
+    expect(ofType("r1", "session.ended")[0]?.reason).toContain("the workspace was changed by a command");
+    expect(await hub.command("c3", session())).toMatchObject({ ok: false, error: expect.stringContaining("git or Grok Build") });
+  });
+});

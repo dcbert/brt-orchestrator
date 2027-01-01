@@ -21,6 +21,9 @@ export interface AgentProcess {
   cwd: string;
   // Ends the process and everything it started, and closes the login proxy of this session. Safe to call twice.
   stop(): Promise<void>;
+  // Set while the service refuses the login of the worker: a text for the person, who has to log in again. An agent may
+  // show only a part of what the login proxy answered, so the driver puts this text on the turn that failed.
+  login_problem?(): string | null;
 }
 
 // Rejects with a text for the person when the agent cannot start: no program, no login, no sandbox.
