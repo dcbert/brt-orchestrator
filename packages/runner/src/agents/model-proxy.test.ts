@@ -156,6 +156,16 @@ describe("the login proxy", () => {
     expect((await send("GET", "/v1/models")).status).toBe(200);
   });
 
+  it("takes another limit while it runs", async () => {
+    await start({ max_cost_usd: 0.5 });
+    onRequest = (_req, res) => void res.end(answerOf(0.3));
+    proxy.limitCost(0.2);
+    expect((await send("POST", "/v1/responses", {}, "x")).status).toBe(200);
+    proxy.limitCost(0.4);
+    expect((await send("POST", "/v1/responses", {}, "x")).status).toBe(200);
+    expect((await send("POST", "/v1/responses", {}, "x")).status).toBe(400);
+  });
+
   it("keeps the limit when answers do not tell their cost", async () => {
     await start({ max_cost_usd: 1 });
     onRequest = (_req, res) => void res.end(answerOf(null));
@@ -205,6 +215,7 @@ describe("the login proxy", () => {
     const closed = proxy.close();
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(answered).toBe(false);
+    expect(proxy.use()).toMatchObject({ requests: 1, counted: 0, open: 1 });
     finish();
     await closed;
     expect(answered).toBe(true);
@@ -240,12 +251,12 @@ describe("the login proxy", () => {
       res.end();
     };
     expect((await send("POST", "/v1/responses", {}, "x")).text).toBe(stream);
-    expect(proxy.use()).toEqual({ requests: 1, counted: 1, input_tokens: 100, output_tokens: 7, cost_usd: 0.5 });
+    expect(proxy.use()).toEqual({ requests: 1, counted: 1, open: 0, input_tokens: 100, output_tokens: 7, cost_usd: 0.5, dearest_usd: 0.5 });
     onRequest = (_req, res) => void res.end(JSON.stringify({ object: "response", usage: { input_tokens: 1, output_tokens: 1, cost_in_usd_ticks: 1e9 } }));
     await send("POST", "/v1/responses", {}, "x");
     onRequest = (_req, res) => void res.end('data: {"type":"response.completed","usage"');
     await send("POST", "/v1/responses", {}, "x");
-    expect(proxy.use()).toEqual({ requests: 3, counted: 2, input_tokens: 101, output_tokens: 8, cost_usd: 0.6 });
+    expect(proxy.use()).toEqual({ requests: 3, counted: 2, open: 0, input_tokens: 101, output_tokens: 8, cost_usd: 0.6, dearest_usd: 0.5 });
   });
 
   it("does not take a 401 for the end of the login when the host accepts the login in a request of its own", async () => {

@@ -18,8 +18,6 @@ export const ACP_TIMES = {
   stop_ms: 20_000,
   // Between two checks of the guarded files during a turn. Each one holds up the whole runner.
   check_ms: 1_000,
-  // For the cost of the answers that were open when a turn was interrupted.
-  cost_ms: 30_000,
 };
 export type AcpTimes = typeof ACP_TIMES;
 
@@ -29,6 +27,10 @@ export type AcpTimes = typeof ACP_TIMES;
 const MAX_TURN_UPDATES = 20_000;
 // The launcher has limits of its own. Commands of the server and the service manager do not wait much longer.
 const LATE_LAUNCH_MS = 20_000;
+// An interrupted answer goes on at the service, often for more than a minute, and tells its cost at the end. Until then it
+// counts as much as the dearest answer of the session, or this much when there is none.
+const OPEN_ANSWER_USD = 0.1;
+const MAX_OPEN_ANSWERS = 3;
 const costNow = ({ turn, process }: { turn: AcpTurn; process: AgentProcess | undefined }): TurnCost => {
   const use = process?.model_use?.();
   return turnCost(use === undefined ? turn : { ...turn, model_use: use });
@@ -178,14 +180,10 @@ class AcpSession implements DriverSession {
         void process?.answers_ended?.().then(() => {
           // For the server, a cost that comes during a turn is one of that turn. So it waits for the end of it.
           if (this.current === null && this.prompts.length === 0) this.correctCosts();
+          else this.limitLaunch();
         });
       }
     };
-    if (this.waitsForCost()) {
-      await this.openAnswers(prompt);
-      if (this.halt.signal.aborted) return;
-      if (prompt.cut !== null) return ended({});
-    }
     const refused = this.overBudget();
     if (refused !== null) return ended({ refused });
     const link = await this.connect(prompt);
@@ -199,8 +197,34 @@ class AcpSession implements DriverSession {
     this.check = undefined;
     this.checkFiles();
     const spent = this.cost().usd + (turnCost({ ...answer, sent: true, model_calls: prompt.calls, duration_ms: 0, ...(model_use === undefined ? {} : { model_use }) }).usd ?? 0);
-    const refusedCall = over === null ? null : this.budgetText(over === "spent" ? spent : null, `stopped ${this.title} before its next model call`);
+    const refusedCall = over === null ? null : this.budgetText(over === "spent" ? spent : null, `stopped ${this.title} before its next model call`, this.budget(this.options.limits.max_cost_usd ?? 0).open ?? 0);
     ended({ ...answer, ...(refusedCall === null ? {} : { refused: refusedCall }), ...(model_use === undefined ? {} : { model_use }), ...(not_ended === null ? {} : { not_ended }), ...(login_problem === null ? {} : { login_problem }) }, link.process);
+  }
+
+  // What is not known of the earlier turns, and what the open answers count until they tell their cost. open: null when the
+  // limit cannot be kept with a guess.
+  private budget(max: number): { spent: number; open: number | null } {
+    const spent = this.cost().usd;
+    let open = 0;
+    let dearest = 0;
+    for (const one of this.turns) {
+      const use = one.process?.model_use?.();
+      dearest = Math.max(dearest, use?.dearest_usd ?? 0);
+      if (costNow(one).known) continue;
+      if (use === undefined || use.open === 0 || use.requests - use.counted > use.open) return { spent, open: null };
+      open += use.open;
+    }
+    if (open > MAX_OPEN_ANSWERS) return { spent, open: null };
+    // Without a known answer the guess is never the reason to refuse: something is left for the next turn.
+    return { spent, open: dearest > 0 ? open * dearest : Math.min(open * OPEN_ANSWER_USD, Math.max(0, max - spent) / 2) };
+  }
+
+  // The launch that runs gets its budget again when the cost of an earlier answer is known.
+  private limitLaunch(): void {
+    const max = this.options.limits.max_cost_usd;
+    if (max === undefined) return;
+    const { spent, open } = this.budget(max);
+    if (open !== null) this.link?.process.limit_cost?.(Math.max(0, max - spent - open));
   }
 
   private cost(): { usd: number; known: boolean } {
@@ -217,40 +241,27 @@ class AcpSession implements DriverSession {
     }
   }
 
-  // A session with a limit cannot go on before the cost of its earlier turns is known.
-  private waitsForCost(): boolean {
-    const max = this.options.limits.max_cost_usd;
-    const { usd, known } = this.cost();
-    return max !== undefined && !known && usd < max;
-  }
-
-  private async openAnswers(prompt: Prompt): Promise<void> {
-    if (prompt.cut !== null) return;
-    const open = this.turns.filter((one) => !costNow(one).known).map(({ process }) => process?.answers_ended?.());
-    const cut = new Promise<void>((resolve) => (prompt.settle = () => resolve()));
-    await this.limited(Promise.race([Promise.all(open), cut]), this.times.cost_ms, "").catch(() => undefined);
-    prompt.settle = () => undefined;
-  }
-
   // spent: null when a cost is not known.
-  private budgetText(spent: number | null, what: string): string {
+  private budgetText(spent: number | null, what: string, open = 0): string {
     const max = `$${(this.options.limits.max_cost_usd ?? 0).toFixed(2)}`;
-    return spent === null ? `${this.title} did not say what an earlier answer cost, so the limit of ${max} cannot be kept and the runner ${what}` : `the session has used $${spent.toFixed(2)} of its ${max}, so the runner ${what}`;
+    return spent === null ? `${this.title} did not say what an earlier answer cost, so the limit of ${max} cannot be kept and the runner ${what}` : `the session has used $${spent.toFixed(2)} of its ${max}${open > 0 ? `, and an answer that is not finished counts as $${open.toFixed(2)} until its cost is known` : ""}, so the runner ${what}`;
   }
 
   private overBudget(): string | null {
     const max = this.options.limits.max_cost_usd;
     if (max === undefined) return null;
-    const { usd, known } = this.cost();
+    const { spent, open } = this.budget(max);
     const what = `did not send this message to ${this.title}`;
-    if (usd >= max) return this.budgetText(usd, what);
-    return known ? null : this.budgetText(null, what);
+    if (spent >= max || open === null) return this.budgetText(spent >= max ? spent : null, what);
+    return spent + open >= max ? this.budgetText(spent, what, open) : null;
   }
 
   // What is left of the limit, for the login proxy, which keeps it during the turn.
   private launchOptions(): StartSessionOptions {
     const { limits } = this.options;
-    return limits.max_cost_usd === undefined ? this.options : { ...this.options, limits: { ...limits, max_cost_usd: Math.max(0, limits.max_cost_usd - this.cost().usd) } };
+    if (limits.max_cost_usd === undefined) return this.options;
+    const { spent, open } = this.budget(limits.max_cost_usd);
+    return { ...this.options, limits: { ...limits, max_cost_usd: Math.max(0, limits.max_cost_usd - spent - (open ?? 0)) } };
   }
 
   // Waits for the work, at most ms, and not after a stop.
@@ -336,6 +347,7 @@ class AcpSession implements DriverSession {
     });
     const link: Link = { process, rpc, capabilities: {}, version: undefined };
     this.link = link;
+    this.limitLaunch();
     for (const note of process.notes ?? []) {
       if (this.logged.has(note)) continue;
       this.logged.add(note);
@@ -412,7 +424,7 @@ class AcpSession implements DriverSession {
   private cut(prompt: Prompt, reason: CutReason): void {
     if (prompt.cut !== null) return;
     prompt.cut = reason;
-    if (!prompt.sent) return prompt.settle(null);
+    if (!prompt.sent) return;
     this.link?.rpc.notify("session/cancel", { sessionId: this.conversation });
     setTimeout(() => prompt.settle(null), this.times.interrupt_ms).unref();
   }

@@ -1,9 +1,11 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 // An agent that speaks the Agent Client Protocol and has no model. Run as a program by acp-test-support.ts.
 // argv: a folder for its state, then --model <name> when one was given. The first line of a prompt is a JSON list of steps.
+// MODEL_SOCKET, MODEL_TOKEN: the login proxy, for the step "model", which ends the turn when the proxy refuses it.
 // FAKE_ACP: how it behaves before the prompt. REPLAY: a recording that it gives back, one process of it per start.
 
 type Fields = Record<string, unknown>;
@@ -18,6 +20,7 @@ export type Step =
   | ["raw", string]
   | ["flood", number]
   | ["exit", number]
+  | ["model", string]
   | ["wait"]
   | ["hang"]
   | ["burst", { lines: number; line: string }]
@@ -45,6 +48,13 @@ const ask = (method: string, params: Fields) =>
     const id = `a${++asked}`;
     answers.set(id, resolve);
     out({ id, method, params });
+  });
+
+const callModel = (body: string) =>
+  new Promise<number | undefined>((resolve, reject) => {
+    request({ socketPath: process.env.MODEL_SOCKET, method: "POST", path: "/v1/responses", headers: { authorization: `Bearer ${process.env.MODEL_TOKEN}` } }, (res) => res.resume().on("end", () => resolve(res.statusCode)))
+      .on("error", reject)
+      .end(body);
   });
 
 async function prompt(id: unknown, text: string): Promise<void> {
@@ -81,7 +91,11 @@ async function prompt(id: unknown, text: string): Promise<void> {
     else if (kind === "flood") process.stdout.write("x".repeat(Number(arg)));
     else if (kind === "burst") for (let n = 0; n < Number(given.lines); n++) process.stdout.write(`${String(given.line).replaceAll("#", String(n))}\n`);
     else if (kind === "exit") process.exit(Number(arg));
-    else if (kind === "wait") return end(await waiting);
+    else if (kind === "model") {
+      const status = await Promise.race([callModel(arg), waiting]);
+      if (status === "cancelled") return end(status);
+      if (status !== 200) return out({ id, error: { code: -32603, message: `the model answered ${status}` } });
+    } else if (kind === "wait") return end(await waiting);
     else if (kind === "hang") return;
     else if (kind === "fail") return out({ id, error: arg });
     else if (kind === "end") {

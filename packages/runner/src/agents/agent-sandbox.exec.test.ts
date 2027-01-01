@@ -290,7 +290,7 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
   it("tells how often the model was asked, also by a command", async () => {
     const { sh, session } = await start();
     await sh(`for i in 1 2 3; do curl -s -X POST -d '{}' -H Authorization:" Bearer "${token} "$MODEL_URL/v1/responses"; done`);
-    expect(session.model_use?.()).toEqual({ requests: 3, counted: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0 });
+    expect(session.model_use?.()).toEqual({ requests: 3, counted: 0, open: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0, dearest_usd: 0 });
   });
 
   it("closes its proxy when the program ends by itself", async () => {

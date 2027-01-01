@@ -33,11 +33,13 @@ export interface AgentProcess {
   // Why the login proxy refused a request to the model because of limits.max_cost_usd, the amount that this launch may
   // spend. "unknown": an answer did not tell its cost. null: it refused none.
   over_budget?(): "spent" | "unknown" | null;
+  // Another amount in the place of limits.max_cost_usd, for the whole launch.
+  limit_cost?(usd: number): void;
   // The turn has ended: no request to the model is passed on any more.
   end_turn?(): void;
   // What the login proxy saw since this launch, whatever the agent says. It counts what every command in the sandbox
   // asked too. It stays readable after stop(), and can still grow
-  // for two minutes: the proxy reads an answer to its end also when the agent is gone.
+  // for ten minutes: the proxy reads an answer to its end also when the agent is gone.
   model_use?(): ModelUse;
   // After stop(): resolves when model_use() does not change any more.
   answers_ended?(): Promise<void>;
@@ -48,9 +50,13 @@ export interface ModelUse {
   requests: number;
   // Those whose answer told its cost. The others broke off, said nothing of it or are still open.
   counted: number;
+  // Those whose answer has not ended and did not tell its cost yet.
+  open: number;
   input_tokens: number;
   output_tokens: number;
   cost_usd: number;
+  // The highest cost of one answer.
+  dearest_usd: number;
 }
 
 // Rejects with a text for the person when the agent cannot start: no program, no login, no sandbox.

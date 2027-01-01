@@ -1,4 +1,5 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +11,9 @@ import { guardEvent } from "../hub/event-guard.ts";
 import { ACP_NOTE, ACP_TIMES, createAcpDriver, type AcpTimes } from "./acp-driver.ts";
 import { AcpMapper } from "./acp-mapper.ts";
 import type { LaunchAgent, ModelUse } from "./agent-process.ts";
+import { startModelProxy } from "./model-proxy.ts";
+
+const NO_USE: ModelUse = { requests: 0, counted: 0, open: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0, dearest_usd: 0 };
 
 let dir: string;
 let env: Record<string, string>;
@@ -414,7 +418,7 @@ describe("limits", () => {
     expect(await run.turn(2)).toMatchObject({ outcome: "budget_exceeded" });
   });
 
-  const seen = (use: Partial<ModelUse>): LaunchAgent => async (...args) => ({ ...(await fake.launch(...args)), model_use: () => ({ requests: 1, counted: 1, input_tokens: 5, output_tokens: 1, cost_usd: 0, ...use }) });
+  const seen = (use: Partial<ModelUse>): LaunchAgent => async (...args) => ({ ...(await fake.launch(...args)), model_use: () => ({ ...NO_USE, requests: 1, counted: 1, input_tokens: 5, output_tokens: 1, cost_usd: 0, ...use }) });
 
   it.each([
     ["the number of the proxy when it is higher", { ticks: 1e9 }, { cost_usd: 0.4 }, { cost_usd_estimate: 0.4 }, true],
@@ -439,7 +443,7 @@ describe("limits", () => {
       limits.push(args[1].limits.max_cost_usd);
       const cost_usd = costs[limits.length - 1] ?? 0;
       let ended = false;
-      return { ...(await fake.launch(...args)), end_turn: () => void (ended = true), over_budget: () => (limits.length === 2 && ended ? "spent" : null), model_use: () => ({ requests: 1, counted: 1, input_tokens: 5, output_tokens: 1, cost_usd }) };
+      return { ...(await fake.launch(...args)), end_turn: () => void (ended = true), over_budget: () => (limits.length === 2 && ended ? "spent" : null), model_use: () => ({ ...NO_USE, requests: 1, counted: 1, input_tokens: 5, output_tokens: 1, cost_usd }) };
     };
     const run = start(steps(["text", "one"]), { limits: { max_cost_usd: 0.5 } }, {}, launch);
     expect((await run.turn(1)).outcome).toBe("success");
@@ -450,7 +454,7 @@ describe("limits", () => {
 
   it("takes the cost that the login proxy learns after the end of a turn", async () => {
     let counted = 0;
-    const launch: LaunchAgent = async (...args) => ({ ...(await fake.launch(...args)), model_use: () => ({ requests: 1, counted, input_tokens: 0, output_tokens: 0, cost_usd: counted * 0.1 }) });
+    const launch: LaunchAgent = async (...args) => ({ ...(await fake.launch(...args)), model_use: () => ({ ...NO_USE, requests: 1, counted, input_tokens: 0, output_tokens: 0, cost_usd: counted * 0.1 }) });
     const run = start(steps(["end", { usage: false }]), { limits: { max_cost_usd: 5 } }, {}, launch);
     expect((await run.turn(1)).usage).toMatchObject({ incomplete: true });
     counted = 1;
@@ -460,19 +464,23 @@ describe("limits", () => {
 
   describe("an interrupted answer whose cost comes late", () => {
     // The first launch has an answer that is still open at the end of its turn.
-    const late = () => {
-      let counted = 0;
+    const late = (first: Partial<ModelUse> = {}) => {
+      let use: ModelUse = { ...NO_USE, requests: 1, open: 1, ...first };
       let answered = () => {};
       const ended = new Promise<void>((resolve) => (answered = resolve));
-      let launches = 0;
       const launch: LaunchAgent = async (...args) => {
-        const first = launches++ === 0;
-        return { ...(await fake.launch(...args)), model_use: () => ({ requests: 1, counted: first ? counted : 1, input_tokens: 0, output_tokens: 0, cost_usd: first ? counted * 0.3 : 0.1 }), answers_ended: () => (first ? ended : Promise.resolve()) };
+        const process = await fake.launch(...args);
+        if (fake.launched.length > 1) return { ...process, model_use: () => ({ ...NO_USE, requests: 1, counted: 1, cost_usd: 0.1, dearest_usd: 0.1 }) };
+        return { ...process, model_use: () => use, answers_ended: () => ended };
       };
-      return { launch, end: (told = true) => ((counted = told ? 1 : 0), answered()) };
+      const end = (told = true) => {
+        use = { ...use, open: 0, ...(told ? { counted: use.requests, cost_usd: 0.3, dearest_usd: 0.3 } : {}) };
+        answered();
+      };
+      return { launch, end };
     };
-    const interrupted = async (launch: LaunchAgent, over: Partial<StartSessionOptions> = { limits: { max_cost_usd: 5 } }, times: Partial<AcpTimes> = {}) => {
-      const run = start(steps(["text", "work"], ["wait"]), over, times, launch);
+    const interrupted = async (launch: LaunchAgent, over: Partial<StartSessionOptions> = { limits: { max_cost_usd: 5 } }) => {
+      const run = start(steps(["text", "work"], ["wait"]), over, {}, launch);
       await waitFor(() => fake.calls("session/prompt").length === 1);
       await run.session.interrupt();
       expect(await run.turn(1)).toMatchObject({ outcome: "interrupted", usage: { incomplete: true } });
@@ -480,17 +488,28 @@ describe("limits", () => {
     };
     const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-    it("waits for it before the next message, and reports each cost once", async () => {
-      const { launch, end } = late();
-      const run = await interrupted(launch);
-      run.session.send(steps(["text", "more"], ["end", { usage: false }]));
-      await sleep(100);
-      expect(run.of("turn.ended")).toHaveLength(1);
-      end();
+    // The agent itself says 0.1 for the interrupted turn.
+    it.each([
+      ["a cautious amount when no answer told its cost", 5, {}, 4.8],
+      ["half of what is left when that is less", 0.2, {}, 0.05],
+      ["as much as the dearest answer", 5, { requests: 3, counted: 2, cost_usd: 0.5, dearest_usd: 0.4 }, 4.1],
+      ["each of three open answers", 5, { requests: 4, counted: 1, open: 3, cost_usd: 0.4, dearest_usd: 0.4 }, 3.4],
+    ])("sends the next message at once and counts %s", async (_name, max_cost_usd, first, left) => {
+      const run = await interrupted(late(first).launch, { limits: { max_cost_usd } });
+      run.session.send(steps(["text", "more"]));
       expect((await run.turn(2)).outcome).toBe("success");
-      const last = must(run.of("usage.updated").at(-1)).usage;
-      expect(last.cost_usd_estimate).toBeCloseTo(0.4, 9);
-      expect(last).not.toHaveProperty("incomplete");
+      expect(fake.launched[1]?.options.limits.max_cost_usd).toBeCloseTo(left, 9);
+      expect(run.of("usage.updated").at(-1)?.usage.incomplete).toBe(true);
+    });
+
+    it.each([
+      ["with more than three open answers", 5, { requests: 4, open: 4 }, "did not say what an earlier answer cost"],
+      ["when the open answer can take the rest", 0.5, { requests: 2, counted: 1, cost_usd: 0.3, dearest_usd: 0.3 }, "has used $0.30 of its $0.50, and an answer that is not finished counts as $0.30 until its cost is known"],
+    ])("refuses the next message %s", async (_name, max_cost_usd, first, why) => {
+      const run = await interrupted(late(first).launch, { limits: { max_cost_usd } });
+      run.session.send(steps());
+      expect(await run.turn(2)).toMatchObject({ outcome: "budget_exceeded", summary: expect.stringContaining(why) });
+      expect(fake.launched).toHaveLength(1);
     });
 
     it("sends the better total also without a next message", async () => {
@@ -516,29 +535,66 @@ describe("limits", () => {
       expect(run.of("usage.updated").at(-1)?.usage.cost_usd_estimate).toBeCloseTo(0.4, 9);
     });
 
-    it.each([
-      ["when the answer ended without one", true, 30_000],
-      ["when the answer does not end in time", false, 50],
-    ])("still refuses the next message %s", async (_name, ends, cost_ms) => {
+    it("refuses the next message when the answer ended without a cost", async () => {
       const { launch, end } = late();
-      const run = await interrupted(launch, undefined, { cost_ms });
-      if (ends) end(false);
+      const run = await interrupted(launch);
+      end(false);
       run.session.send(steps());
       expect(await run.turn(2)).toMatchObject({ outcome: "budget_exceeded", summary: expect.stringContaining("did not say what an earlier answer cost") });
       expect(fake.calls("session/prompt")).toHaveLength(1);
     });
 
-    it("ends the wait at an interrupt and at a stop", async () => {
-      const run = await interrupted(late().launch);
-      run.session.send(steps());
-      await sleep(50);
-      await run.session.interrupt();
-      expect((await run.turn(2)).outcome).toBe("interrupted");
-      run.session.send(steps());
-      await sleep(50);
-      await run.session.stop();
-      expect(await run.failed()).toBeNull();
-      expect(run.of("turn.ended")).toHaveLength(2);
+    it("goes on with the real login proxy while a slow host still answers, and gives the running turn its real budget", async () => {
+      // A request tells its cost. The one with "slow" ends when the test says so, and "after" only after that.
+      const held = new Map<string, () => void>();
+      const asked: string[] = [];
+      const host = createServer((req, res: ServerResponse) => {
+        let body = "";
+        req.on("data", (chunk: Buffer) => (body += chunk.toString())).on("end", () => {
+          asked.push(body);
+          const [usd, kind] = body.split(" ");
+          const end = () => res.end(`data: ${JSON.stringify({ type: "response.completed", response: { usage: { input_tokens: 1, output_tokens: 1, cost_in_usd_ticks: Number(usd) * 1e10 } } })}\n\n`);
+          res.writeHead(200).write('data: {"type":"response.created"}\n\n');
+          if (kind === undefined) end();
+          else held.set(kind, end);
+        });
+      });
+      await new Promise<void>((resolve) => host.listen(0, "127.0.0.1", resolve));
+      const { port } = host.address() as { port: number };
+      const login = { login: { key: "k".repeat(40), ids: {}, renewable: true } };
+      const launch: LaunchAgent = async (profile, options, home) => {
+        const socket = join(dir, `m${fake.launched.length}.sock`);
+        const proxy = await startModelProxy({ socket, token: "t", host: "model.example", allow: ["POST /v1/responses"], headers: { pass: [], fixed: {}, user: [] }, model: { request: "POST /v1/responses", max: 100 }, probe: "/v1/probe", login: { current: async () => login, refused: async () => login }, max_cost_usd: must(options.limits.max_cost_usd), plain_target: { host: "127.0.0.1", port } });
+        env = { MODEL_SOCKET: socket, MODEL_TOKEN: "t" };
+        const process = await fake.launch(profile, options, home);
+        const stop = async () => {
+          await process.stop();
+          await proxy.close();
+        };
+        return { ...process, stop, model_use: () => proxy.use(), answers_ended: () => proxy.answered, over_budget: () => proxy.over(), limit_cost: (usd) => proxy.limitCost(usd), end_turn: () => proxy.endTurn() };
+      };
+      try {
+        const run = start(steps(["model", "0.2"], ["end", { usage: false }]), { limits: { max_cost_usd: 1 } }, {}, launch);
+        expect((await run.turn(1)).usage?.cost_usd_estimate).toBeCloseTo(0.2, 9);
+        run.session.send(steps(["model", "0.1 slow"]));
+        await waitFor(() => held.has("slow"));
+        await run.session.interrupt();
+        run.session.send(steps(["model", "0.3"], ["model", "0.3 after"], ["model", "0.01"], ["end", { usage: false }]));
+        expect(await run.turn(2)).toMatchObject({ outcome: "interrupted", usage: { incomplete: true } });
+        await waitFor(() => held.has("after"));
+        expect(fake.launched[2]?.options.limits.max_cost_usd).toBeCloseTo(0.5, 9);
+        must(held.get("slow"))();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        must(held.get("after"))();
+        expect((await run.turn(3)).outcome).toBe("success");
+        expect(asked.at(-1)).toBe("0.01");
+        const total = must(run.of("usage.updated").at(-1)).usage;
+        expect(total.cost_usd_estimate).toBeCloseTo(0.91, 9);
+        expect(total).not.toHaveProperty("incomplete");
+      } finally {
+        host.close();
+        host.closeAllConnections();
+      }
     });
   });
 

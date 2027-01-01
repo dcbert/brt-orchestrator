@@ -51,6 +51,7 @@ export interface ModelHeaders {
 export interface ModelProxy {
   use(): ModelUse;
   over(): "spent" | "unknown" | null;
+  limitCost(usd: number): void;
   endTurn(): void;
   // Set while the host refuses the login: a text for the person.
   problem(): string | null;
@@ -67,7 +68,7 @@ const MAX_HELD_BYTES = 64 * 1024 * 1024;
 const MAX_EVENT_CHARS = 8 * 1024 * 1024;
 // After the end: how long close() waits for the answers that are still coming, and how long they may come after that.
 const LAST_ANSWERS_MS = 3_000;
-const LATE_ANSWERS_MS = 120_000;
+const LATE_ANSWERS_MS = 600_000;
 const MAX_UNTOLD = 3;
 const ENCODINGS = ["zstd", "gzip", "br", "deflate"];
 // Headers that say nothing to the host, or that the proxy sets itself.
@@ -195,7 +196,7 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
   const maxOpen = options.max_open ?? MAX_OPEN;
   const idleMs = options.idle_ms ?? IDLE_MS;
   const told = new Set<string>();
-  const use: ModelUse = { requests: 0, counted: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0 };
+  const use: ModelUse = { requests: 0, counted: 0, open: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0, dearest_usd: 0 };
   const maxHeld = options.max_held_bytes ?? MAX_HELD_BYTES;
   let held = 0;
   let open = 0;
@@ -212,7 +213,7 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
   const coming = new Set<ClientRequest>();
   // The answers that ended and did not tell their cost.
   let untold = 0;
-  let dearest = 0;
+  let maxCost = options.max_cost_usd;
 
   const say = (res: ServerResponse, status: number, message: string) => {
     if (res.headersSent || res.destroyed) return void res.destroy();
@@ -236,10 +237,10 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
   };
 
   const budget = (): "spent" | "unknown" | null => {
-    if (options.max_cost_usd === undefined) return null;
+    if (maxCost === undefined) return null;
     // A line that breaks once is no reason to end a turn: such an answer counts as the dearest one so far.
     if (untold > MAX_UNTOLD) return "unknown";
-    return use.cost_usd + untold * dearest >= options.max_cost_usd ? "spent" : null;
+    return use.cost_usd + untold * use.dearest_usd >= maxCost ? "spent" : null;
   };
 
   const tell = (what: string) => {
@@ -283,7 +284,7 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
         if (model) answer.pause();
         if (model && status >= 200 && status < 300) countUsage(answer, use, (usd) => {
           costTold.add(upstream);
-          dearest = Math.max(dearest, usd);
+          use.dearest_usd = Math.max(use.dearest_usd, usd);
         });
         resolve(answer);
       });
@@ -424,7 +425,8 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
       server.unref();
       done({
         problem: () => problem,
-        use: () => ({ ...use }),
+        use: () => ({ ...use, open: [...coming].filter((one) => !costTold.has(one)).length }),
+        limitCost: (usd) => void (maxCost = usd),
         over: () => over,
         answered,
         endTurn: () => void (turnEnded = true),
@@ -440,7 +442,10 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
           const until = performance.now() + LAST_ANSWERS_MS;
           while (coming.size > 0 && performance.now() < until) await sleep(20);
           if (coming.size === 0) return;
-          for (const upstream of coming) upstream.socket?.unref();
+          for (const upstream of coming) {
+            if (upstream.socket) upstream.socket.unref();
+            else upstream.once("socket", (late) => late.unref());
+          }
           setTimeout(() => {
             for (const upstream of coming) upstream.destroy();
           }, LATE_ANSWERS_MS).unref();

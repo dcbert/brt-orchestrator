@@ -432,6 +432,7 @@ export function createAgentLauncher(options: AgentLauncherOptions): LaunchAgent 
         model_use: () => proxy.use(),
         answers_ended: () => proxy.answered,
         over_budget: () => proxy.over(),
+        limit_cost: (usd) => proxy.limitCost(usd),
         end_turn: () => proxy.endTurn(),
         ...(notes.length > 0 ? { notes } : {}),
       };
