@@ -14,7 +14,7 @@ What we want to build after version 0.1.0. **This is a direction, not a promise:
 
 | Feature | Why |
 |---|---|
-| **More from other coding agents** | A first version is there: Grok Build can do [typed tasks](guides/coding-agents.md), as an experiment. Next are the other kinds of runs, such as tickets, and more agents. Each one needs its own work on the sandbox, the permissions and the cost estimate. |
+| **More from other coding agents** | A first version is there: Grok Build and opencode can do [typed tasks](guides/coding-agents.md), as an experiment. Next are the other kinds of runs, such as tickets, and more agents. Each one needs its own work on the sandbox, the permissions and the cost estimate. |
 | **More places for tickets** | BRT takes tickets from GitHub and Jira. Candidates are Linear, Azure DevOps, and Gitea or Forgejo. |
 | **Tighter isolation** | Code under test can reach the public internet. You should be able to say which addresses a repo needs and close the rest. The [security page](reference/security.md) lists the other open points. |
 | **Roles and company sign-in** | Every person with a login can do the same today. A team needs to say who may approve, and to use the accounts it already has. |

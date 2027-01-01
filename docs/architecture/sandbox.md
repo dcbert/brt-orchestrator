@@ -101,7 +101,7 @@ BRT cannot check each tool call of an agent other than Claude. So the whole agen
 
 | Part | What the agent gets |
 |---|---|
-| Files | The clone to write, except `.git`, `.claude`, `.grok`, `.mcp.json`, `AGENTS.md`, `CLAUDE.md` and the other guarded files. In a session that only reads, the whole clone is read-only, and it does not see a `.grok` folder of the clone or files in `$BRT_OUT` that an earlier session of the run made. The run says when such a `.grok` is hidden; when it is a link, the session does not start. Hidden: all that the gate sandbox hides |
+| Files | The clone to write, except `.git`, `.claude`, `.grok`, `.mcp.json`, `AGENTS.md`, `CLAUDE.md` and the other guarded files. In a session that only reads, the whole clone is read-only, and it does not see a `.grok` folder of the clone or files in `$BRT_OUT` that an earlier session of the run made. The run says when such a `.grok` is hidden; when it is a link, the session does not start. For opencode the same holds for `.opencode`, `opencode.json`, `opencode.jsonc` and each `AGENTS.md` below the top, see [Instruction files](coding-agents.md#instruction-files). Hidden: all that the gate sandbox hides |
 | Home folder | One of its own for each session, in the run folder (`.agent-home`). Between two turns only the conversation stays; settings, hooks and programs that a command put there are removed. No gate and no other session can read it. Tool folders are links that can only be read. A session that writes gets a copy of the caches of the setup, made once, as a session of Claude does |
 | Environment | A short list. No token, no key and no login |
 | Network | The model of the agent, through the login proxy. When the gates of the run have the network, also public addresses through a gate proxy of its own. The exceptions in `BRT_SANDBOX_GATE_ALLOW` do not count for an agent |
@@ -113,19 +113,21 @@ The agent does not start when the sandbox, its program or its login is missing. 
 
 The agent never has the login of the worker. Its home folder holds a made-up login with a random token, new at each start. The login proxy runs in the runner ([`model-proxy.ts`](../../packages/runner/src/agents/model-proxy.ts)), with one Unix socket per start of the agent, and puts the real key into each request.
 
-- It accepts only the token of this start, and only the few methods and paths that the agent needs to reach its model. For Grok Build these are on `cli-chat-proxy.grok.com`. Everything else is refused and named in the log once.
-- It connects to one fixed host over HTTPS. It follows no redirect, and refuses `CONNECT` and upgrades.
+- It accepts only the token of this start, and only the few methods and paths that the agent needs to reach its model. For Grok Build these are on `cli-chat-proxy.grok.com`; for opencode it is only `POST <address>/chat/completions` at the service that the owner of the worker set. Everything else is refused and named in the log once.
+- It connects to one fixed host, over HTTPS. Only the service of opencode can have an `http` address, on the worker itself or its network, when the owner set one. The sandbox still reaches nothing else there. It follows no redirect, and refuses `CONNECT` and upgrades.
 - It passes on a fixed list of request headers, and sets those of the login itself. A header that it leaves out is named in the log once. It removes cookies and each answer header that holds the key. It never writes the key to a log or a file.
 - A request can have 32 MB. 16 requests can be open at once, with 64 MB together.
 - One turn gets 500 requests to the model. The proxy counts them, and the usage that the answers tell, whatever the agent says. At the cost limit, and after the end of the turn, it refuses more of them, see [Cost and limits](coding-agents.md#cost-and-limits).
 
 **Renewal.** The runner reads `~/.grok/auth.json` at each request and never writes it. When less than 10 minutes are left, or xAI refuses the key, it lets Grok Build renew its own login: it runs `grok models` outside the sandbox, in an empty folder, one at a time and for at most 60 seconds. This asks no model. After a 401 the proxy first asks xAI with a request of its own. Only when that one is refused too, it renews the login. A renewal that failed can be tried again after a minute; one that worked and left the same key is not. When it does not help, the run says that a person has to log in again.
 
+**opencode.** Its made-up key is in the configuration that the runner writes for each start. The proxy reads the real one from `BRT_OPENCODE_KEY_FILE` at each request. It refuses a request for another model than the one of the worker, and writes the body of each request again with only the fields that it knows: a command in the sandbox cannot ask for a dearer model or a paid extra of the service. It asks for the usage in each stream. After five failures of the service in a row it tells opencode to stop, which would else try without an end. A 401 of the service counts as a key that is not good.
+
 **What this does not stop:** an agent can use the model as long as it runs, and that costs money. It can send what it can read to its model and, with the network, to a public address.
 
 ### Which agents a worker has
 
-The runner looks at its start, every minute and with each preflight: is there a program, does it tell its version, is there a sandbox, is there a login. When the answer changes, the runner connects again, and the new hello tells the server. A worker without another agent shows nothing.
+The runner looks at its start, every minute and with each preflight: is there a program, does it tell its version, is there a sandbox, is there a login. For opencode also: does its service answer, and has it the model? When the answer changes, the runner connects again, and the new hello tells the server. A worker without another agent shows nothing.
 
 ## The guard
 

@@ -17,7 +17,7 @@ services:
       args:
         # More languages than Node and Python, such as go (docs/guides/runner-image.md#language-stacks).
         BRT_WORKER_TOOLS: ${BRT_WORKER_TOOLS:-}
-        # Coding agents next to Claude, such as "claude grok" (docs/guides/coding-agents.md).
+        # Coding agents next to Claude, such as "claude grok opencode" (docs/guides/coding-agents.md).
         BRT_AGENTS: ${BRT_AGENTS:-claude}
     image: brt-runner:local
     restart: unless-stopped

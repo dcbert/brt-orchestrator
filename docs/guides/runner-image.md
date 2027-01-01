@@ -10,7 +10,7 @@ docker build -f deploy/Dockerfile.runner -t brt-runner:local .
 
 ## What is in the image
 
-The build downloads git, bubblewrap and `gh` (and Grok Build, when you name it) and checks each one against a fixed checksum. It tries three times, and git has a second address. When it still fails, the last line starts with `DOWNLOAD FAILED` and names the hosts.
+The build downloads git, bubblewrap and `gh` (and Grok Build and opencode, when you name them) and checks each one against a fixed checksum. It tries three times, and git has a second address. When it still fails, the last line starts with `DOWNLOAD FAILED` and names the hosts.
 
 | Piece | Version |
 |---|---|
@@ -32,7 +32,7 @@ The process user is `brt`, uid 10001, home `/var/lib/brt`. Do not run the contai
 ## What the image does not do
 
 - It has Node and Python, and no other language unless you name it at the build ([Language stacks](#language-stacks)): no Go, Rust, JDK, C compiler, or the rest. A Python package without a ready-made wheel can need the C compiler.
-- It has no coding agent other than Claude. `BRT_AGENTS` adds Grok Build when you build the image yourself ([Other agents](#other-agents)). A published image never has it: BRT does not pass on the program of another company.
+- It has no coding agent other than Claude. `BRT_AGENTS` adds Grok Build or opencode when you build the image yourself ([Other agents](#other-agents)). A published image never has it: BRT does not pass on the program of another company.
 - It does not contain `glab` or `twg`. A worker that reads Jira tickets needs `twg` in an image built `FROM` this one, and `BRT_TRACKER=jira`; see [A Jira worker in Docker](gitlab-jira.md#a-jira-worker-in-docker). Tickets and merge requests on GitLab are not ready: they were never tried on a real GitLab.
 - It does not contain a git identity, a forge login, a tracker login, a Claude login, or a machine token. Those are passed in when the container starts.
 - It does not enrol a machine, and it does not push or merge. Delivery is still the runner's (and, before it, the push of the run branch that a person asked for), after a human approval, or after a decision with the result automatic when automatic delivery is on for the repo (off by default; see [Automatic delivery](../architecture/automatic-delivery.md)).
@@ -216,13 +216,13 @@ Mounting tools from the host is the other way, and it is the worse one. The gate
 
 ## Other agents
 
-The build argument `BRT_AGENTS` is a list of coding agents, `claude` by default. With `claude grok` the image also has Grok Build 1.0.122 at `/usr/local/bin/grok`, owned by root. `deploy/worker-agents.sh` downloads it from xAI and checks it against the checksum in that script. Write the variable in the same `.env` file as `BRT_WORKER_TOOLS`. Without Compose:
+The build argument `BRT_AGENTS` is a list of coding agents, `claude` by default. With `claude grok` the image also has Grok Build 1.0.122 at `/usr/local/bin/grok`, owned by root. With `opencode` in the list it has opencode 2.7.0 at `/usr/local/bin/opencode`. `deploy/worker-agents.sh` downloads the first from xAI and the second from its releases on GitHub, and checks each against the checksum in that script. Write the variable in the same `.env` file as `BRT_WORKER_TOOLS`. Without Compose:
 
 ```sh
 docker build -f deploy/Dockerfile.runner --build-arg BRT_AGENTS="claude grok" -t brt-runner:local .
 ```
 
-Claude is always in, and an unknown name stops the build. What Grok Build can do and how to log in is in [Other coding agents](coding-agents.md).
+Claude is always in, and an unknown name stops the build. What these agents can do and how to set them up is in [Other coding agents](coding-agents.md).
 
 ## A certificate of your company
 

@@ -7,6 +7,7 @@ The changes that a person who uses or operates BRT notices, the newest first.
 ## After 0.1.0
 
 - **A second coding agent, experimental.** A worker can have Grok Build next to Claude, for [typed tasks](guides/typed-task.md). You choose the agent for each run or set a default. You have to add it yourself and log in with your own account at xAI; without that nothing changes: [Other coding agents](guides/coding-agents.md).
+- **opencode, experimental too.** It does the same kind of runs as Grok Build with a model of your choice: a server on your own network or a hosted service. You set its address, model and prices for the worker: [opencode](guides/coding-agents.md#opencode).
 
 ## 0.1.0 (beta), 31 December 2026
 
