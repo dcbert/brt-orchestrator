@@ -141,4 +141,4 @@ To report a security problem, see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-Copyright 2026 Davide Bert (@bertdev on X). [Apache License 2.0](LICENSE). Parts made by others keep their own licences, see [THIRD-PARTY.md](THIRD-PARTY.md). BRT works with Claude Code and the Claude Agent SDK, which are not part of this licence: they are under Anthropic's terms. You are responsible for the Claude login you use: see [Which Claude login you may use](docs/guides/docker.md#which-claude-login-you-may-use).
+Copyright 2026 [Davide Bert](https://davidebert.it/projects/brt-orchestrator) (@bertdev on X). [Apache License 2.0](LICENSE). Parts made by others keep their own licences, see [THIRD-PARTY.md](THIRD-PARTY.md). BRT works with Claude Code and the Claude Agent SDK, which are not part of this licence: they are under Anthropic's terms. You are responsible for the Claude login you use: see [Which Claude login you may use](docs/guides/docker.md#which-claude-login-you-may-use).
