@@ -34,6 +34,18 @@ const BY_NAME: Readonly<Record<string, ActivityClass>> = {
   Task: "agent",
   WebFetch: "web",
   WebSearch: "web",
+  // Grok Build
+  read_file: "read",
+  list_dir: "read",
+  grep: "search",
+  glob: "search",
+  run_terminal_command: "shell",
+  search_replace: "edit",
+  write: "edit",
+  write_file: "edit",
+  spawn_subagent: "agent",
+  web_fetch: "web",
+  web_search: "web",
 };
 
 export function activityOf(toolName: string): ActivityClass {
