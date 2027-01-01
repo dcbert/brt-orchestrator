@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { MAX_MESSAGE_TEXT } from "../hub/event-guard.ts";
 import { ACP_TURN, ACP_UPDATE, AcpMapper } from "./acp-mapper.ts";
 import { AGENT_PROFILES, agentSandboxNote } from "./profiles.ts";
 
@@ -48,4 +49,16 @@ it("starts Grok without questions, without a shared process and with the address
 
 it("does not name a tool of Claude in the note of the sandbox", () => {
   for (const write of [true, false]) expect(agentSandboxNote({ write, network: write })).not.toMatch(/Bash|Read tool|Claude Code/);
+});
+
+it("keeps a message without an end inside the limit of an event, and says that it was cut", () => {
+  const mapper = new AcpMapper("grok");
+  const chunk = { type: ACP_UPDATE, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "b".repeat(30_000) } } };
+  for (let n = 0; n < 100; n++) mapper.map(chunk);
+  const [event] = mapper.map({ type: ACP_UPDATE, update: { sessionUpdate: "response_completed" } });
+  const text = (event?.event as { text: string }).text;
+  expect(text).toHaveLength(MAX_MESSAGE_TEXT);
+  expect(text).toMatch(/the rest of this message is dropped, it is too long\]$/);
+  mapper.map({ type: ACP_UPDATE, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "next" } } });
+  expect(mapper.map({ type: ACP_UPDATE, update: { sessionUpdate: "response_completed" } })[0]?.event).toEqual({ type: "message.assistant", text: "next" });
 });

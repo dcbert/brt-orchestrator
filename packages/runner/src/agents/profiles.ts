@@ -27,6 +27,7 @@ const grok: AgentProfile = {
     GROK_CURSOR_HOOKS_ENABLED: "false",
   }),
   auth_method: "cached_token",
+  reports_cost: true,
 };
 
 // Every agent but Claude, which has a driver of its own.

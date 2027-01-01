@@ -1268,9 +1268,10 @@ function resumeImplement(d: Draft, run: Run, facts: Facts, text: string, message
   d.change = { state: "running" };
 }
 
-// A run that waits for the human can go back to work once it has had an implement session; a new one starts if needed.
-function hadImplementSession(facts: Facts): void {
-  if (facts.implement_session === null) throw new PipelineRefusal(409, "run has no session yet");
+// A run that waits for the human can go back to work once it has had an implement session, or one that failed to start; a
+// new one starts if needed.
+function hadImplementSession(facts: Facts, failedCounts = true): void {
+  if (facts.implement_session === null && !(failedCounts && facts.failed_start !== undefined)) throw new PipelineRefusal(409, "run has no session yet");
 }
 
 // Runner events that are only shown: neither the facts nor a step of a run reads them. A type that is not here, also one
@@ -1327,13 +1328,19 @@ function onEvent(d: Draft, run: Run, facts: Facts, input: Extract<RunInput, { ki
 // The open stage waits for a session that ended, so nothing would move the run on.
 function onLostSession(d: Draft, run: Run, facts: Facts): void {
   const stage = d.open?.stage;
-  if (stage === "prepare" && run.state === "running" && planAtWork(run, facts) && !facts.stop_requested) {
-    const lost = facts.lost_sessions.get(facts.plan_session ?? "");
+  const failed = facts.failed_start;
+  const atWork = run.state === "running" || (run.state === "preparing" && failed !== undefined);
+  if (stage === "prepare" && atWork && planAtWork(run, facts) && !facts.stop_requested) {
+    const lost = failed ?? facts.lost_sessions.get(facts.plan_session ?? "");
     if (lost !== undefined) proposePlan(d, run, facts, planProblem(`the planning session ended: ${lost.reason ?? "no reason given"}`));
     return;
   }
   const name = stage === "review" ? "review" : stage === "implement" || stage === "fix" ? "implement" : undefined;
-  if (name === undefined || run.state !== "running") return;
+  if (name === undefined || !atWork) return;
+  if (failed !== undefined) {
+    attention(d, run, facts, `the ${name} session could not start: ${failed.reason ?? "no reason given"}`);
+    return;
+  }
   const lost = facts.lost_sessions.get((name === "review" ? facts.review_session : facts.implement_session) ?? "");
   if (lost === undefined) return;
   if (facts.lost_turns.has((name === "review" ? facts.review_session : facts.implement_session) ?? "")) {
@@ -1447,7 +1454,7 @@ function onCostLimit(d: Draft, run: Run, facts: Facts, max: number): void {
   if (planning && facts.plan_session !== null && (facts.open_turns.get(facts.plan_session) ?? 0) > 0 && facts.live.has(facts.plan_session)) throw new PipelineRefusal(409, SESSION_STILL_WORKING);
   if (stopped && !planning) {
     refuseUnplanned(run, facts);
-    hadImplementSession(facts);
+    hadImplementSession(facts, false);
   }
   const event: EventOf<"cost_limit.changed"> = { type: "cost_limit.changed", to: max, spent };
   if (from !== undefined) event.from = from;

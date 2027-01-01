@@ -13,6 +13,8 @@ export interface AgentProfile {
   env(model_url: string): Record<string, string>;
   // The ACP authentication method to call after initialize.
   auth_method?: string;
+  // The agent says the cost of each turn, so a cost of zero for a turn with work of the model is not believed.
+  reports_cost?: true;
 }
 
 export interface AgentProcess {

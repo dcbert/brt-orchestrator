@@ -3,7 +3,7 @@ import { POLICY_DENIED, RESUME_FAILED, type DriverSession, type SessionDriver, t
 import { errorText } from "../runs/run-state.ts";
 import { OutputQueue } from "../session/output-queue.ts";
 import { AcpConnection, AcpError, fields, type Fields } from "./acp-connection.ts";
-import { ACP_SESSION, ACP_TURN, ACP_UPDATE, toolUpdate, turnCostUsd, type AcpTurn, type CutReason } from "./acp-mapper.ts";
+import { ACP_SESSION, ACP_TURN, ACP_UPDATE, MAX_OPEN_TOOLS, toolId, toolUpdate, turnCost, type AcpTurn, type CutReason } from "./acp-mapper.ts";
 import type { AgentProcess, AgentProfile, LaunchAgent } from "./agent-process.ts";
 import { agentTitle } from "./profiles.ts";
 
@@ -14,16 +14,23 @@ export const ACP_TIMES = {
   call_ms: 60_000,
   // From session/cancel to the end of the turn.
   interrupt_ms: 15_000,
-  stop_ms: 10_000,
+  // The sandbox takes up to 16 s when it has to kill what is left.
+  stop_ms: 20_000,
+  // Between two checks of the guarded files during a turn. Each one holds up the whole runner.
+  check_ms: 1_000,
 };
 export type AcpTimes = typeof ACP_TIMES;
 
-// A session that goes on with an earlier conversation has an id of its own in BRT. The agent keeps its id, so the new
-// one is that id with a mark.
-const MARK = "~";
+// The updates of one turn that can become events, and the requests. Pieces of text are not counted.
+const MAX_TURN_UPDATES = 100_000;
+
+// The id of a session in BRT: the agent's id of the conversation, the name of its home folder, and one more mark when it
+// goes on with the conversation of an earlier session. The agent chooses only the first part, so it cannot take the id of
+// another session, and after a restart of the runner the id still says which home the conversation is in.
+const SESSION_ID = /^([A-Za-z0-9._:-]{1,150})~([a-z0-9-]{8,32})(?:~[0-9a-f]+)?$/;
 const AGENT_SESSION_ID = /^[A-Za-z0-9._:-]{1,150}$/;
-const agentSessionOf = (id: string): string => id.split(MARK)[0] ?? "";
-const MODEL = /^[A-Za-z0-9][\w.:/@[\]-]*$/;
+const mark = (): string => randomBytes(8).toString("hex");
+const MODEL = /^[A-Za-z0-9][\w.:/@[\]-]{0,199}$/;
 
 interface Prompt {
   text: string;
@@ -32,6 +39,8 @@ interface Prompt {
   sent: boolean;
   denied: boolean;
   calls: number;
+  updates: number;
+  output: boolean;
   // Ends the wait for the answer to the prompt: null when there will be none, or the reason to end the session.
   settle: (failure: Error | null) => void;
 }
@@ -65,8 +74,12 @@ class AcpSession implements DriverSession {
   private link: Link | null = null;
   // The id that the agent knows the conversation by.
   private conversation: string | null = null;
+  private home = mark();
   private announced = false;
-  private readonly shells = new Set<string>();
+  // The tool calls that did not end, and whether each is a command.
+  private readonly tools = new Map<string, boolean>();
+  private checkedAt = -Infinity;
+  private check: NodeJS.Timeout | undefined;
   private spent = 0;
   private costKnown = true;
 
@@ -81,7 +94,7 @@ class AcpSession implements DriverSession {
   }
 
   send(text: string, uuid?: string): void {
-    this.prompts.push({ text, uuid, cut: null, sent: false, denied: false, calls: 0, settle: () => undefined });
+    this.prompts.push({ text, uuid, cut: null, sent: false, denied: false, calls: 0, updates: 0, output: false, settle: () => undefined });
     this.wake?.();
   }
 
@@ -116,9 +129,19 @@ class AcpSession implements DriverSession {
     }
     this.current = null;
     try {
-      await this.disconnect();
+      const problem = await this.disconnect();
+      if (problem !== null) failure ??= new Error(problem);
     } catch (err) {
       failure ??= err as Error;
+    }
+    // A command ended, and its check still waited.
+    if (this.check !== undefined) {
+      clearTimeout(this.check);
+      try {
+        this.checkFiles();
+      } catch (err) {
+        failure = err as Error;
+      }
     }
     this.messages.end(this.halt.signal.aborted ? undefined : failure);
   }
@@ -126,13 +149,13 @@ class AcpSession implements DriverSession {
   private async turn(prompt: Prompt): Promise<void> {
     const began = performance.now();
     const ended = (rest: Partial<AcpTurn>): void => {
-      const turn: AcpTurn = { ...rest, sent: prompt.sent, model_calls: prompt.calls, duration_ms: performance.now() - began };
+      const turn: AcpTurn = { ...rest, sent: prompt.sent, model_calls: prompt.calls, model_output: prompt.output && this.profile.reports_cost === true, duration_ms: performance.now() - began };
       if (prompt.cut !== null) turn.cut = prompt.cut;
       if (prompt.denied) turn.denied = true;
       if (prompt.uuid !== undefined) turn.user_message_uuid = prompt.uuid;
-      const cost = turnCostUsd(turn);
-      if (cost === null) this.costKnown = false;
-      else this.spent += cost;
+      const { usd, known } = turnCost(turn);
+      this.spent += usd ?? 0;
+      if (!known) this.costKnown = false;
       this.messages.push({ type: ACP_TURN, ...turn });
     };
     const refused = this.overBudget();
@@ -140,9 +163,12 @@ class AcpSession implements DriverSession {
     const link = await this.connect(prompt);
     const answer = prompt.cut === null ? await this.ask(link, prompt) : {};
     const login_problem = link.process.login_problem?.() ?? null;
-    await this.disconnect();
+    const not_ended = await this.disconnect();
+    const model_use = link.process.model_use?.();
+    clearTimeout(this.check);
+    this.check = undefined;
     this.checkFiles();
-    ended({ ...answer, ...(login_problem === null ? {} : { login_problem }) });
+    ended({ ...answer, ...(model_use === undefined ? {} : { model_use }), ...(not_ended === null ? {} : { not_ended }), ...(login_problem === null ? {} : { login_problem }) });
   }
 
   private overBudget(): string | null {
@@ -184,17 +210,22 @@ class AcpSession implements DriverSession {
     }
     const { resume } = this.options;
     if (resume !== undefined && !this.announced) {
-      const link = await this.start();
+      const [, earlier, home] = SESSION_ID.exec(resume.session_id) ?? [];
+      let started = false;
       try {
-        const earlier = agentSessionOf(resume.session_id);
-        if (!AGENT_SESSION_ID.test(earlier)) throw new Error("its id is not valid");
+        if (earlier === undefined || home === undefined) throw new Error("its id is not valid");
+        this.home = home;
+        const link = await this.start();
+        started = true;
         const model = await this.load(link, earlier);
         this.conversation = earlier;
-        this.announce(link, `${earlier}${MARK}${randomBytes(4).toString("hex")}`, model);
+        this.announce(link, `${earlier}~${home}~${mark().slice(0, 8)}`, model);
         return link;
       } catch (err) {
-        if (this.halt.signal.aborted) throw err;
-        await this.disconnect();
+        if (this.halt.signal.aborted || (this.home === home && !started)) throw err;
+        const problem = await this.disconnect();
+        if (problem !== null) throw new Error(problem, { cause: err });
+        this.home = mark();
         this.messages.push({ type: RESUME_FAILED, reason: errorText(err) });
         prompt.text = this.options.prompt;
       }
@@ -204,19 +235,23 @@ class AcpSession implements DriverSession {
     const id = opened.sessionId;
     if (typeof id !== "string" || !AGENT_SESSION_ID.test(id)) throw new Error(`${this.title} gave its session no valid id`);
     this.conversation = id;
-    this.announce(link, id, await this.chooseModel(link, id, opened));
+    this.announce(link, `${id}~${this.home}`, await this.chooseModel(link, id, opened));
     return link;
   }
 
   private async start(): Promise<Link> {
     const { model } = this.options;
     if (model !== undefined && !MODEL.test(model)) throw new Error(`"${model}" is not a valid name of a model`);
-    const launching = this.launch(this.profile, this.options);
+    const launching = this.launch(this.profile, this.options, this.home);
     let process: AgentProcess;
     try {
       process = await this.limited(launching, this.times.launch_ms, `${this.title} did not start within ${this.times.launch_ms / 1000} s`);
     } catch (err) {
-      void launching.then((late) => late.stop()).catch(() => undefined);
+      // Its process may come in this moment. The end of the session says that nothing of it runs, so that waits for it.
+      const gone = launching.then((late) => late.stop()).catch(() => undefined);
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([gone, new Promise((resolve) => (timer = setTimeout(resolve, this.times.launch_ms + this.times.stop_ms)))]);
+      clearTimeout(timer);
       throw err;
     }
     const rpc = new AcpConnection(process.child, this.title, {
@@ -227,7 +262,7 @@ class AcpSession implements DriverSession {
     this.link = link;
     if (this.halt.signal.aborted) throw new Error("the session was stopped");
     const hello = await this.call(link, "initialize", { protocolVersion: PROTOCOL, clientCapabilities: {} });
-    if (hello.protocolVersion !== PROTOCOL) throw new Error(`${this.title} speaks version ${String(hello.protocolVersion)} of the Agent Client Protocol, and the runner speaks version ${PROTOCOL}`);
+    if (hello.protocolVersion !== PROTOCOL) throw new Error(`${this.title} speaks version ${typeof hello.protocolVersion === "number" ? hello.protocolVersion : "unknown"} of the Agent Client Protocol, and the runner speaks version ${PROTOCOL}`);
     link.capabilities = fields(hello.agentCapabilities);
     const version = fields(hello.agentInfo).version ?? fields(hello._meta).agentVersion;
     if (typeof version === "string") link.version = version.slice(0, 100);
@@ -278,7 +313,7 @@ class AcpSession implements DriverSession {
     const settled = new Promise<Partial<AcpTurn>>((resolve, reject) => {
       prompt.settle = (failure) => (failure === null ? resolve({}) : reject(failure));
     });
-    this.shells.clear();
+    this.tools.clear();
     prompt.sent = true;
     const answer = link.rpc.request("session/prompt", { sessionId: this.conversation, prompt: [{ type: "text", text: prompt.text }] }).then(
       (result) => ({ result }),
@@ -304,19 +339,44 @@ class AcpSession implements DriverSession {
     if (method !== "session/update" && !/^_?x\.ai\/session_notification$/.test(method)) return;
     if (prompt?.sent !== true || params.sessionId !== this.conversation) return;
     const update = fields(params.update);
+    this.counted(prompt, update.sessionUpdate);
     this.messages.push({ type: ACP_UPDATE, update });
     if (update.sessionUpdate === "response_completed") prompt.calls++;
     const max = this.options.limits.max_turns;
     if (max !== undefined && update.sessionUpdate === "tool_call" && prompt.calls >= max) this.cut(prompt, "max_turns");
     const tool = toolUpdate(update);
     if (tool === null) return;
-    if (tool.shell) this.shells.add(tool.id);
-    if (!tool.done || !this.shells.delete(tool.id)) return;
-    try {
-      this.checkFiles();
-    } catch (err) {
-      prompt.settle(err as Error);
+    const shell = tool.shell || this.tools.get(tool.id) === true;
+    if (!tool.done) {
+      this.tools.set(tool.id, shell);
+      if (this.tools.size > MAX_OPEN_TOOLS) this.link?.rpc.fail(`${this.title} has more than ${MAX_OPEN_TOOLS} open tool calls`);
+      return;
     }
+    this.tools.delete(tool.id);
+    if (shell) this.checkSoon(prompt);
+  }
+
+  private counted(prompt: Prompt, kind: unknown): void {
+    if (kind === "agent_message_chunk" || kind === "agent_thought_chunk" || kind === "tool_call" || kind === "response_completed") prompt.output = true;
+    if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") return;
+    if (++prompt.updates > MAX_TURN_UPDATES) this.link?.rpc.fail(`${this.title} sent more than ${MAX_TURN_UPDATES} updates in one turn`);
+  }
+
+  // Now, or as soon as the last check is old enough: one check then stands for every command that ended since.
+  private checkSoon(prompt: Prompt): void {
+    if (this.check !== undefined) return;
+    const check = (): void => {
+      this.check = undefined;
+      if (this.current !== prompt) return;
+      try {
+        this.checkFiles();
+      } catch (err) {
+        prompt.settle(err as Error);
+      }
+    };
+    const wait = this.checkedAt + this.times.check_ms - performance.now();
+    if (wait <= 0) check();
+    else this.check = setTimeout(check, wait).unref();
   }
 
   // The check of the guarded files. It throws the reason when the session may not go on.
@@ -327,13 +387,18 @@ class AcpSession implements DriverSession {
     } catch (err) {
       reason = `the check of the protected files failed: ${errorText(err)}`;
     }
+    this.checkedAt = performance.now();
     if (reason !== null) throw new Error(reason);
   }
 
   private permission(params: Fields): Fields {
     const write = this.options.workspace !== undefined;
+    if (this.current !== null) this.counted(this.current, "request");
     const choices = Array.isArray(params.options) ? params.options.map(fields) : [];
-    const find = (kind: string) => choices.find((choice) => choice.kind === kind)?.optionId;
+    const find = (kind: string) => {
+      const id = choices.find((choice) => choice.kind === kind)?.optionId;
+      return typeof id === "string" && id.length <= 200 ? id : undefined;
+    };
     const option = write ? (find("allow_once") ?? find("allow_always")) : (find("reject_once") ?? find("reject_always"));
     const call = fields(params.toolCall);
     if (!write || option === undefined) {
@@ -343,22 +408,27 @@ class AcpSession implements DriverSession {
         type: POLICY_DENIED,
         name: typeof name === "string" ? name.slice(0, 200) : "unknown",
         reason: write ? "the agent asked for a permission in a way that the runner cannot answer" : "this session is read-only, so the runner allows no call that asks for a permission",
-        ...(typeof call.toolCallId === "string" ? { tool_use_id: call.toolCallId } : {}),
+        ...(typeof call.toolCallId === "string" && call.toolCallId !== "" ? { tool_use_id: toolId(call.toolCallId) } : {}),
       });
     }
     return { outcome: option === undefined ? { outcome: "cancelled" } : { outcome: "selected", optionId: option } };
   }
 
-  // Ends the process of the agent and everything it started.
-  private async disconnect(): Promise<void> {
+  // Ends the process of the agent and everything it started. Returns why this was not clean: something was left and had
+  // to be killed, so it may have written after the agent was gone.
+  private async disconnect(): Promise<string | null> {
     const link = this.link;
-    if (link === null) return;
+    if (link === null) return null;
     this.link = null;
     link.rpc.fail("the agent was stopped");
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`${this.title} did not stop within ${this.times.stop_ms / 1000} s`)), this.times.stop_ms)));
     try {
-      await Promise.race([link.process.stop(), late]);
+      const stopped = link.process.stop().then(
+        () => null,
+        (err: unknown) => `the sandbox of ${this.title} did not end cleanly: ${errorText(err)}`,
+      );
+      return await Promise.race([stopped, late]);
     } catch (err) {
       link.process.child.kill("SIGKILL");
       throw err;
@@ -372,14 +442,14 @@ const modelOption = (answer: Fields): Fields => (Array.isArray(answer.configOpti
 
 function currentModel(answer: Fields): string | undefined {
   const model = modelOption(answer).currentValue ?? fields(answer.models).currentModelId;
-  return typeof model === "string" ? model : undefined;
+  return typeof model === "string" && MODEL.test(model) ? model : undefined;
 }
 
 function knownModels(answer: Fields): string[] {
   const { availableModels } = fields(answer.models);
   const { options } = modelOption(answer);
   const ids = Array.isArray(availableModels) ? availableModels.map((one) => fields(one).modelId) : Array.isArray(options) ? options.map((one) => fields(one).value) : [];
-  return ids.filter((id): id is string => typeof id === "string").slice(0, 30);
+  return ids.filter((id): id is string => typeof id === "string" && MODEL.test(id)).slice(0, 30);
 }
 
 export function createAcpDriver(launch: LaunchAgent, profile: AgentProfile, times: Partial<AcpTimes> = {}): SessionDriver {

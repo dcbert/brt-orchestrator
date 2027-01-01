@@ -1067,6 +1067,13 @@ describe("run action rules", () => {
       expect(runnerRefusal(noSession, "message", true)).toBe("run has no session yet");
       expect(runnerRefusal({ ...noSession, kind: "ticket" }, "message", true)).toBe("run has no session yet");
       expect(runnerRefusal({ ...noSession, kind: "ticket" }, "evaluate", true)).toBeNull();
+      expect(runnerRefusal({ ...noSession, kind: "ticket", state: "needs_attention", stage: "prepare" }, "message", true)).toBe("run has no session yet");
+    });
+    it("takes a message for a ticket run whose first implement session failed to start", () => {
+      const failed = { ...placed, kind: "ticket", session_id: null, state: "needs_attention", stage: "implement" } as const;
+      expect(runnerRefusal(failed, "message", true)).toBeNull();
+      expect(runnerRefusal(failed, "message", false)).toBe("machine m1 is offline");
+      expect(runnerRefusal(failed, "interrupt", true)).toBe("run has no session yet");
     });
     it("names the missing session before the offline machine, except for a ticket message", () => {
       const noSession = { ...placed, session_id: null };

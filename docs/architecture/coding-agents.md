@@ -12,7 +12,7 @@ BRT talks to such an agent with the [Agent Client Protocol](https://agentclientp
 |---|---|
 | `profiles.ts` | What is special to one agent: arguments, environment, login method |
 | `agent-process.ts` | The contract between the driver and the sandbox |
-| `acp-connection.ts` | JSON-RPC. It ends the session after a line over 16 MiB, a line that is not JSON, or the exit of the program. A request that it does not know gets an error |
+| `acp-connection.ts` | JSON-RPC. It ends the session after a line that it cannot read or handle, and after the exit of the program. A request that it does not know gets an error |
 | `acp-driver.ts` | The session: start, messages, interrupt, stop, limits. It has the same interface as the driver of Claude Code |
 | `acp-mapper.ts` | Turns the messages of the agent into the events of BRT |
 
@@ -38,13 +38,29 @@ sequenceDiagram
 
 - **Messages** that come during a turn wait. Each gets a turn of its own.
 - **Interrupt** is `session/cancel`. When the agent does not end its turn in 15 seconds, the runner ends the process. The session stays usable.
-- **Going on with an earlier session** keeps the conversation of the agent. The new session has an id of its own in BRT: the id of the agent, `~` and a mark. When the conversation cannot be opened, a new one starts with the full instruction, and the run gets a warning in its log.
+- **Going on with an earlier session** keeps the conversation of the agent. See the ids below. When the conversation cannot be opened, a new one starts with the full instruction, and the run gets a warning in its log.
+- **Ids.** The id of a session in BRT is the agent's id of the conversation, `~` and a random name. A session that goes on with an earlier one gets one more `~` and mark. The random name is also the name of the home folder that holds the conversation: every session has its own, and only a session that goes on with the conversation gets it again. So an agent cannot take the id or the notes of another session. The runner refuses an id that the run already has.
 - **The model** is given when the program starts, and the runner compares it with what the agent says. A model that the agent does not have ends the session with the list of its models.
-- **Time limits:** 60 seconds for the start and for each call of the handshake, 10 seconds for the end of the process. A turn has only the time limit of the session.
+- **Time limits:** 60 seconds for the start and for each call of the handshake, 20 seconds for the end of the process. When a process is left and has to be killed, the turn ends as an error. A stop during the start waits until the program that is starting is ended too. A turn has only the time limit of the session.
+
+## What the runner does not trust
+
+Every message of the agent can be made by a hostile command in its sandbox. An error while the runner reads one ends that session, never the runner. The session also ends above these limits:
+
+| Limit | Value |
+|---|---|
+| One line | 16 MiB |
+| All output of one turn | 512 MiB |
+| Updates in one turn, without the pieces of text | 100,000 |
+| Open tool calls | 1,000 |
+| Answers that the agent does not read | 4 MiB |
+| Id of a request | A number, or 200 characters |
+
+A message of the agent is cut at 100,000 characters, the limit of an event. A number of tokens that is not possible counts as not reported.
 
 ## Cost and limits
 
-The agent reports the cost with the result of a turn, also of a cancelled one. BRT has no price table and does not guess: when the cost is missing, the usage is marked `incomplete`. During a turn there are only tokens.
+The agent reports the cost with the result of a turn, also of a cancelled one. BRT has no price table and does not guess: the cost of a turn is the higher number of the agent and of the login proxy, which reads the usage in the answers of the model. When neither gives a cost that can be true (missing, negative, or zero after work of the model), the cost is unknown and the usage is marked `incomplete`. It is also marked when the proxy did not see the usage of every request. That alone does not stop a run whose agent told its cost: Grok makes small extra calls. The proxy limits the requests of a turn too, see [Sandbox and policy](sandbox.md#agent-sandbox). During a turn there are only tokens.
 
 | Limit | What happens |
 |---|---|
@@ -60,7 +76,7 @@ The agent reports the cost with the result of a turn, also of a cancelled one. B
 | Commands | By the policy and the sandbox | Any command, in the sandbox |
 | `git add`, `git stash` | Work | Fail: `.git` is read-only |
 | Time limit of one command | Set by the runner | The agent's own |
-| Check of the guarded files | After each command, before the session goes on | After each command, while the agent goes on, and again after the turn |
+| Check of the guarded files | After each command, before the session goes on | After a command, at most once per second, while the agent goes on. Always again after the turn |
 | Memory nodes | Yes, when they are on | No |
 | Subagents | Shown as a tree | Off |
 

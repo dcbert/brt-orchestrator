@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
 import type { AgentName, Event, Usage } from "@brt/protocol";
 import { POLICY_DENIED, RESUME_FAILED, type DriverMessage } from "@brt/testkit";
-import { resumeFailedText, toolOutputText, type EventMapper, type MappedEvent } from "../session/mapping.ts";
+import { MAX_MESSAGE_TEXT } from "../hub/event-guard.ts";
+import { MAX_TOOL_OUTPUT, resumeFailedText, toolOutputText, type EventMapper, type MappedEvent } from "../session/mapping.ts";
 import { AUTH_REQUIRED, fields, type Fields } from "./acp-connection.ts";
+import type { ModelUse } from "./agent-process.ts";
 import { agentTitle } from "./profiles.ts";
 
 // The messages of the ACP driver. An update is one of the agent, unchanged; the two others are of the driver.
@@ -27,35 +30,74 @@ export interface AcpTurn {
   sent: boolean;
   // Model calls that the agent reported during the turn.
   model_calls: number;
+  // The model did something in this turn, and the agent is one that says the cost: then a cost of zero is no cost.
+  model_output?: boolean;
+  // What the login proxy saw of the model.
+  model_use?: ModelUse;
+  // The sandbox could not be ended as it should: why.
+  not_ended?: string;
   duration_ms: number;
   user_message_uuid?: string;
 }
 
 const TICKS_PER_USD = 1e10;
+// Above it a number is not the cost of a turn.
+const MAX_TURN_USD = 1e6;
+export const MAX_OPEN_TOOLS = 1_000;
+const MAX_TOOL_ID = 200;
+const MAX_INPUT_DEPTH = 200;
+const CUT_MESSAGE = "\n[brt runner: the rest of this message is dropped, it is too long]";
 const NO_USAGE: Usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 };
 
 const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
-const count = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : undefined);
+// An event with a number that is not a safe integer is dropped as a whole, and a run waits for some of them.
+const count = (value: unknown): number | undefined => (typeof value === "number" && value >= 0 && Number.isSafeInteger(Math.trunc(value)) ? Math.trunc(value) : undefined);
+const plus = (a: number, b: number): number => Math.min(a + b, Number.MAX_SAFE_INTEGER);
 
 const reportedUsage = (turn: AcpTurn): Fields => fields(fields(turn.result?._meta).usage);
 
-/** What the turn cost, or null when the agent did not say it. There is no price table to fall back on. */
-export function turnCostUsd(turn: AcpTurn): number | null {
+/**
+ * What the turn cost: the higher number of the agent and of the login proxy. null: neither gave one that can be true.
+ * There is no price table to fall back on.
+ * known: the number can be held against a limit. whole: nothing is known to be missing. Grok makes small calls next to a
+ * turn whose usage the proxy does not see, so a turn that is not whole can still be known.
+ */
+export function turnCost(turn: AcpTurn): { usd: number | null; known: boolean; whole: boolean } {
   const ticks = reportedUsage(turn).costUsdTicks;
-  if (typeof ticks === "number" && Number.isFinite(ticks) && ticks >= 0) return ticks / TICKS_PER_USD;
-  return !turn.sent || (turn.error !== undefined && turn.model_calls === 0) ? 0 : null;
+  const said = typeof ticks === "number" && ticks >= 0 && ticks <= MAX_TURN_USD * TICKS_PER_USD ? ticks / TICKS_PER_USD : null;
+  const use = turn.model_use;
+  const asked = (use?.requests ?? 0) > 0;
+  const whole = use === undefined || use.counted >= use.requests;
+  const usd = Math.max(said ?? 0, use?.cost_usd ?? 0);
+  if (usd > 0) return { usd, known: (said ?? 0) > 0 || whole, whole };
+  const worked = asked || turn.model_output === true;
+  const free = !worked && (said === 0 || !turn.sent || (turn.error !== undefined && turn.model_calls === 0));
+  return { usd: free ? 0 : null, known: free, whole: free };
 }
 
 function add(a: Usage, b: Usage): Usage {
   const sum: Usage = {
-    input_tokens: a.input_tokens + b.input_tokens,
-    output_tokens: a.output_tokens + b.output_tokens,
-    cache_read_tokens: a.cache_read_tokens + b.cache_read_tokens,
-    cache_creation_tokens: a.cache_creation_tokens + b.cache_creation_tokens,
+    input_tokens: plus(a.input_tokens, b.input_tokens),
+    output_tokens: plus(a.output_tokens, b.output_tokens),
+    cache_read_tokens: plus(a.cache_read_tokens, b.cache_read_tokens),
+    cache_creation_tokens: plus(a.cache_creation_tokens, b.cache_creation_tokens),
   };
   if (a.cost_usd_estimate !== undefined || b.cost_usd_estimate !== undefined) sum.cost_usd_estimate = (a.cost_usd_estimate ?? 0) + (b.cost_usd_estimate ?? 0);
   if (a.incomplete === true || b.incomplete === true) sum.incomplete = true;
   return sum;
+}
+
+/** The id of a tool call as an event can have it. */
+export const toolId = (id: string): string => (id.length <= MAX_TOOL_ID ? id : createHash("sha256").update(id).digest("hex"));
+
+// JSON of any depth can be read, and too deep it cannot be written again.
+function tooDeep(value: unknown): boolean {
+  let level: unknown[] = [value];
+  for (let depth = 0; level.length > 0; depth++) {
+    if (depth > MAX_INPUT_DEPTH) return true;
+    level = level.flatMap((one) => (one !== null && typeof one === "object" ? Object.values(one) : []));
+  }
+  return false;
 }
 
 /** The facts of a tool call in an update, or null when the update is about something else. */
@@ -63,13 +105,13 @@ export function toolUpdate(update: Fields): { id: string; done: boolean; shell: 
   if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return null;
   const id = str(update.toolCallId);
   if (!id) return null;
-  return { id, done: update.status === "completed" || update.status === "failed", shell: (str(update.kind) ?? fields(fields(update._meta)["x.ai/tool"]).kind) === "execute" };
+  return { id: toolId(id), done: update.status === "completed" || update.status === "failed", shell: (str(update.kind) ?? fields(fields(update._meta)["x.ai/tool"]).kind) === "execute" };
 }
 
 interface ToolCall {
   name: string;
   started: boolean;
-  content: unknown;
+  output: string;
 }
 
 function contentText(content: unknown): string {
@@ -89,6 +131,7 @@ export class AcpMapper implements EventMapper {
   session_id: string | null = null;
   private readonly agent: AgentName;
   private text = "";
+  private cut = false;
   private lastText = "";
   private total: Usage = NO_USAGE;
   // Of the turn that is open. An agent gives no cost here.
@@ -138,17 +181,24 @@ export class AcpMapper implements EventMapper {
   }
 
   private flushText(): Event[] {
-    const text = this.text;
+    const text = this.cut ? this.text + CUT_MESSAGE : this.text;
     this.text = "";
+    this.cut = false;
     if (text.trim() === "") return [];
     this.lastText = text;
     return [{ type: "message.assistant", text }];
   }
 
+  private addText(text: string): void {
+    const room = MAX_MESSAGE_TEXT - CUT_MESSAGE.length - this.text.length;
+    if (text.length > room) this.cut = true;
+    if (room > 0) this.text += text.slice(0, room);
+  }
+
   private update(update: Fields): Event[] {
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
-        this.text += str(fields(update.content).text) ?? "";
+        this.addText(str(fields(update.content).text) ?? "");
         return [];
       // The end of one answer of the model: what follows is another message.
       case "response_completed": {
@@ -175,7 +225,8 @@ export class AcpMapper implements EventMapper {
     const { id, done } = facts;
     let call = this.tools.get(id);
     if (call === undefined) {
-      call = { name: (str(fields(fields(update._meta)["x.ai/tool"]).name) ?? str(update.kind) ?? str(update.title) ?? "unknown").slice(0, 200), started: false, content: undefined };
+      if (this.tools.size >= MAX_OPEN_TOOLS) return [];
+      call = { name: (str(fields(fields(update._meta)["x.ai/tool"]).name) ?? str(update.kind) ?? str(update.title) ?? "unknown").slice(0, 200), started: false, output: "" };
       this.tools.set(id, call);
     }
     const events: Event[] = [];
@@ -183,24 +234,25 @@ export class AcpMapper implements EventMapper {
     const input = fields(update.rawInput);
     if (!call.started && (Object.keys(input).length > 0 || done || update.status === "in_progress")) {
       call.started = true;
-      events.push(...this.flushText(), { type: "tool.started", tool_use_id: id, name: call.name, input });
+      events.push(...this.flushText(), { type: "tool.started", tool_use_id: id, name: call.name, input: tooDeep(input) ? "[brt runner: this input is nested too deep]" : input });
     }
     // Before the call runs, Grok puts the description of the command in the content.
-    if (update.content !== undefined && (done || update.status === "in_progress")) call.content = update.content;
+    if (update.content !== undefined && (done || update.status === "in_progress")) call.output = contentText(update.content).slice(0, MAX_TOOL_OUTPUT + 1);
     if (!done) return events;
     this.tools.delete(id);
     const raw = fields(update.rawOutput);
     const exit = typeof raw.exit_code === "number" && raw.exit_code !== 0 ? raw.exit_code : null;
-    const text = contentText(call.content) || (str(update.rawOutput) ?? str(raw.output_for_prompt) ?? "");
+    const text = call.output || (str(update.rawOutput) ?? str(raw.output_for_prompt) ?? "");
     events.push({ type: "tool.finished", tool_use_id: id, is_error: update.status === "failed" || exit !== null, ...toolOutputText(exit === null ? text : `Exit code ${exit}\n${text}`) });
     return events;
   }
 
   private turnUsage(turn: AcpTurn): Usage {
     const reported = reportedUsage(turn);
-    const cost = turnCostUsd(turn);
+    const { usd, known, whole } = turnCost(turn);
+    const cost = { ...(usd === null ? {} : { cost_usd_estimate: usd }), ...(known && whole ? {} : { incomplete: true }) };
     const input = count(reported.inputTokens);
-    if (input === undefined) return { ...(this.calls ?? NO_USAGE), ...(cost === null ? { incomplete: true } : { cost_usd_estimate: cost }) };
+    if (input === undefined) return { ...(this.calls ?? NO_USAGE), ...cost };
     const read = count(reported.cachedReadTokens) ?? 0;
     const created = count(reported.cacheCreationTokens) ?? 0;
     return {
@@ -209,13 +261,14 @@ export class AcpMapper implements EventMapper {
       output_tokens: count(reported.outputTokens) ?? 0,
       cache_read_tokens: read,
       cache_creation_tokens: created,
-      ...(cost === null ? { incomplete: true } : { cost_usd_estimate: cost }),
+      ...cost,
     };
   }
 
   private ending(turn: AcpTurn): { outcome: Extract<Event, { type: "turn.ended" }>["outcome"]; why?: string } {
     const title = agentTitle(this.agent);
     if (turn.refused !== undefined) return { outcome: "budget_exceeded", why: turn.refused };
+    if (turn.not_ended !== undefined) return { outcome: "error", why: turn.not_ended };
     if (turn.error !== undefined) return { outcome: "error", why: `${title} reported an error: ${turn.error.message}` };
     const stop = turn.result?.stopReason;
     if (stop === "end_turn") return { outcome: "success" };
@@ -226,7 +279,7 @@ export class AcpMapper implements EventMapper {
       if (turn.denied === true) return { outcome: "error", why: `${title} ended its turn because the runner refused a permission request` };
       if (stop === "cancelled") return { outcome: "error", why: `${title} cancelled its turn` };
     }
-    return { outcome: "error", why: `${title} ended its turn with "${String(stop ?? "no reason").slice(0, 100)}"` };
+    return { outcome: "error", why: `${title} ended its turn with "${(str(stop) ?? "no reason").slice(0, 100)}"` };
   }
 
   private turn(turn: AcpTurn): Event[] {
@@ -241,7 +294,8 @@ export class AcpMapper implements EventMapper {
     const summary = why ?? this.lastText;
     this.lastText = "";
     if (summary !== "") ended.summary = summary;
-    if (outcome === "error" && turn.login_problem !== undefined) ended.problem = turn.login_problem;
+    if (turn.not_ended !== undefined) ended.problem = turn.not_ended;
+    else if (outcome === "error" && turn.login_problem !== undefined) ended.problem = turn.login_problem;
     else if (turn.error?.code === AUTH_REQUIRED) ended.problem = `${agentTitle(this.agent)} on the worker has no login, or its login was not accepted`;
     const turns = count(reportedUsage(turn).numTurns);
     if (turns !== undefined) ended.num_turns = turns;

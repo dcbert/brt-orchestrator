@@ -353,7 +353,7 @@ export type RunnerAction = "interrupt" | "message" | "evaluate";
 // A run with a machine id that the caller does not know is offline. The order of the checks is the order of the server.
 // `machineName` is the host name the people see; the text falls back to the machine id.
 export const runnerRefusal = (
-  run: Pick<Run, "kind" | "machine_id" | "session_id" | "state">,
+  run: Pick<Run, "kind" | "machine_id" | "session_id" | "state" | "stage">,
   action: RunnerAction,
   machineOnline: boolean,
   machineName?: string,
@@ -362,7 +362,9 @@ export const runnerRefusal = (
   const noSession = run.session_id === null ? "run has no session yet" : null;
   const offline = machineOnline ? null : `machine ${machineName || run.machine_id} is offline`;
   if (action === "evaluate") return offline;
-  if (action === "message" && run.kind === "ticket") return offline ?? noSession;
+  // A person waits at the implement step without a session: the session failed to start, and a message starts another one.
+  const mayStart = run.state === "needs_attention" && run.stage === "implement";
+  if (action === "message" && run.kind === "ticket") return offline ?? (mayStart ? null : noSession);
   if (action === "interrupt" && (run.state === "delivering" || run.state === "merging")) return `run is ${run.state}; no session works that could be interrupted`;
   return noSession ?? offline;
 };

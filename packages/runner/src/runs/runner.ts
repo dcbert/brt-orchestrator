@@ -594,13 +594,22 @@ export function createRunner(options: RunnerOptions): Runner {
     workspaces.touch(live.run_id);
   }
 
+  const knownSession = ({ record }: TicketRun, id: string | null): boolean =>
+    id !== null && [...(record.sessions ?? []).map((one) => one.session_id), ...(record.implement_sessions ?? []), ...(record.plan_sessions ?? [])].includes(id);
+
   async function pump(live: LiveSession): Promise<void> {
     try {
       for await (const message of live.session.messages) {
         if (live.ended) continue;
         // The driver starts over without the conversation: it reads the full instruction.
         if (message.type === RESUME_FAILED) live.heldPrompt = live.fullPrompt;
-        for (const mapped of live.mapper.map(message)) {
+        const events = live.mapper.map(message);
+        if (live.agent !== "claude" && live.ticket && events.some(({ event }) => event.type === "session.started") && knownSession(live.ticket, live.mapper.session_id)) {
+          // No event of this session may look like one of the other.
+          live.mapper.session_id = null;
+          throw new Error(`${agentTitle(live.agent)} gave its session the id of an earlier session of this run`);
+        }
+        for (const mapped of events) {
           if (mapped.event.type === "session.started" && live.stage) {
             mapped.event.stage = live.stage;
             mapped.event.read_only = live.read_only;
@@ -628,6 +637,8 @@ export function createRunner(options: RunnerOptions): Runner {
       end(live, "error", `the ${agentTitle(live.agent)} session ended without a stop`);
     } catch (err) {
       end(live, "error", errorText(err));
+      // The error may be of the mapping, with the agent still at work.
+      if (live.agent !== "claude") await live.session.stop().catch((cause: unknown) => log("warn", `run ${live.run_id}: the session could not be stopped: ${errorText(cause)}`, live.run_id));
     }
   }
 

@@ -2557,6 +2557,43 @@ describe("ticket run pipeline", () => {
     expect(h.run(run.id).state).toBe("running");
   });
 
+  it("needs attention when the first implement session fails before it starts, and a message then starts another one", () => {
+    const h = new Harness();
+    const run = h.createTicket();
+    prepare(h, run.id);
+    gatesRound(h, run.id, 0);
+    h.result(h.take("session.start"));
+    h.emit(run.id, { type: "message.user", text: "the prompt", source: "orchestrator" });
+    expect(h.run(run.id).state).toBe("preparing");
+    h.emit(run.id, { type: "session.ended", outcome: "error", reason: "a line that is not JSON" });
+    expect(h.run(run.id)).toMatchObject({ state: "needs_attention", stage: "implement", session_id: null, attention_reason: "the implement session could not start: a line that is not JSON" });
+    h.orchestrator.sendMessage(run.id, "Try again.");
+    const fresh = h.take("session.start");
+    expect(fresh.command_id).toBe(`${run.id}:implement:2`);
+    if (fresh.command.type !== "session.start") throw new Error("not session.start");
+    expect(fresh.command.prompt).toContain("Try again.");
+    expect(fresh.command.prompt).toContain("=====BEGIN ISSUE DATA=====");
+    h.emit(run.id, { type: "session.started", model: "m", cwd: "/w/solar", permission_mode: "dontAsk", stage: "implement" }, IMPL);
+    turn(h, run.id, IMPL, reportText());
+    gatesRound(h, run.id, 1);
+    expect(h.run(run.id)).toMatchObject({ state: "running", stage: "review" });
+    h.emit(run.id, { type: "session.ended", outcome: "error", reason: "no login" });
+    expect(h.run(run.id)).toMatchObject({ state: "needs_attention", attention_reason: "the review session could not start: no login" });
+  });
+
+  it("keeps the run when a session that did not start was stopped, and discards it on a stop of the person", () => {
+    const h = new Harness();
+    const run = h.createTicket();
+    prepare(h, run.id);
+    gatesRound(h, run.id, 0);
+    h.emit(run.id, { type: "session.ended", outcome: "stopped", reason: "the runner shut down" });
+    expect(h.run(run.id).state).toBe("preparing");
+    h.orchestrator.stop(run.id);
+    h.emit(run.id, { type: "session.ended", outcome: "error", reason: "late" });
+    h.result(h.take("run.stop"));
+    expect(h.run(run.id).state).toBe("discarded");
+  });
+
   it("starts a new implement session when the runner refuses a send to the old one", () => {
     const h = new Harness();
     const run = h.createTicket();

@@ -6,9 +6,10 @@ import type { Event } from "@brt/protocol";
 import { FIXTURES, type DriverSession, type StartSessionOptions } from "@brt/testkit";
 import { must, waitFor } from "../testing/test-support.ts";
 import { FAKE_PROFILE, fakeLaunch, steps } from "../testing/acp-test-support.ts";
+import { guardEvent } from "../hub/event-guard.ts";
 import { createAcpDriver, type AcpTimes } from "./acp-driver.ts";
 import { AcpMapper } from "./acp-mapper.ts";
-import type { LaunchAgent } from "./agent-process.ts";
+import type { LaunchAgent, ModelUse } from "./agent-process.ts";
 
 let dir: string;
 let env: Record<string, string>;
@@ -63,7 +64,7 @@ describe("a session", () => {
     const ended = await run.turn(1);
     expect(run.events.map((event) => event.type)).toEqual(["session.started", "message.assistant", "tool.started", "tool.finished", "message.assistant", "usage.updated", "turn.ended"]);
     expect(run.of("session.started")[0]).toMatchObject({ agent: "grok", agent_version: "9.9", model: "fake-1", cwd: dir, permission_mode: "always-approve" });
-    expect(run.mapper.session_id).toBe("fake-session-1");
+    expect(run.mapper.session_id).toBe(`fake-session-1~${fake.launched[0]?.home}`);
     expect(run.of("message.assistant").map((event) => event.text)).toEqual(["I look first.", text]);
     expect(run.of("tool.started")[0]).toEqual({ type: "tool.started", tool_use_id: "t1", name: "run_terminal_command", input: { command: "ls" } });
     expect(run.of("tool.finished")[0]).toEqual({ type: "tool.finished", tool_use_id: "t1", is_error: false, output: "a.js", truncated: false });
@@ -91,23 +92,39 @@ describe("a session", () => {
     const first = start(steps(["text", "one"]));
     await first.turn(1);
     await first.session.stop();
-    const second = start("full", { resume: { session_id: "fake-session-1", prompt: steps(["text", "two"]) } });
+    const second = start("full", { resume: { session_id: must(first.mapper.session_id), prompt: steps(["text", "two"]) } });
     await second.turn(1);
-    expect(second.mapper.session_id).toMatch(/^fake-session-1~[0-9a-f]{8}$/);
+    expect(second.mapper.session_id).toMatch(/^fake-session-1~[0-9a-f]{16}~[0-9a-f]{8}$/);
     expect(second.of("message.assistant").map((event) => event.text)).toEqual(["two"]);
     const third = start("full", { resume: { session_id: must(second.mapper.session_id), prompt: steps(["text", "three"]) } });
     await third.turn(1);
     expect(third.mapper.session_id).not.toBe(second.mapper.session_id);
     expect(fake.calls("session/new")).toHaveLength(1);
+    const homes = fake.launched.map((one) => one.home);
+    expect(homes).toEqual([homes[0], homes[0], homes[0]]);
   });
 
-  it.each([["an unknown conversation", {}], ["an agent that cannot resume", { no_resume: true }]])("starts with the full prompt and says so: %s", async (_name, mode) => {
+  it("gives every session a home folder of its own, the same one for all of its turns", async () => {
+    const first = start(steps(["text", "one"]));
+    await first.turn(1);
+    first.session.send(steps(["text", "two"]));
+    await first.turn(2);
+    await start(steps(["text", "other"])).turn(1);
+    const [one, again, other] = fake.launched.map((each) => each.home);
+    expect(one).toMatch(/^[a-z0-9-]{16}$/);
+    expect(again).toBe(one);
+    expect(other).not.toBe(one);
+  });
+
+  it.each([["an unknown conversation", {}, `gone~${"ab".repeat(8)}`], ["an agent that cannot resume", { no_resume: true }, `gone~${"ab".repeat(8)}`], ["an id without a home", {}, "gone"], ["a home that is a path", {}, "gone~../../etc"]])("starts with the full prompt and says so: %s", async (_name, mode, session_id) => {
     behave(mode);
-    const run = start(steps(["text", "from the start"]), { resume: { session_id: "gone", prompt: steps(["text", "short"]) } });
+    const run = start(steps(["text", "from the start"]), { resume: { session_id, prompt: steps(["text", "short"]) } });
     await run.turn(1);
     expect(run.events[0]).toMatchObject({ type: "log", level: "warn", message: expect.stringContaining("could not be loaded") });
     expect(run.of("message.assistant").map((event) => event.text)).toEqual(["from the start"]);
-    expect(run.mapper.session_id).toBe("fake-session-1");
+    const home = must(fake.launched.at(-1)).home;
+    expect(home).not.toContain("abab");
+    expect(run.mapper.session_id).toBe(`fake-session-1~${home}`);
   });
 });
 
@@ -178,10 +195,24 @@ describe("interrupt and stop", () => {
       await gate;
       return fake.launch(...args);
     });
-    await run.session.stop();
-    expect(await run.failed()).toBeNull();
+    let stopped = false;
+    const stop = run.session.stop().then(() => (stopped = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(stopped).toBe(false);
     give();
-    await waitFor(() => fake.launched[0]?.stopped === true);
+    await stop;
+    expect(fake.launched[0]?.stopped).toBe(true);
+    expect(await run.failed()).toBeNull();
+  });
+
+  it("ends the turn as an error, with its cost, when something of the sandbox had to be killed", async () => {
+    const launch: LaunchAgent = async (...args) => {
+      const agent = await fake.launch(...args);
+      return { ...agent, stop: async () => (await agent.stop(), Promise.reject(new Error("2 processes of the agent did not end: node"))) };
+    };
+    const run = start(steps(["text", "done"]), {}, {}, launch);
+    const text = "the sandbox of Grok Build did not end cleanly: 2 processes of the agent did not end: node";
+    expect(await run.turn(1)).toMatchObject({ outcome: "error", problem: text, summary: text, usage: { cost_usd_estimate: 0.1 } });
   });
 
   it("does not wait for ever for the end of the process", async () => {
@@ -198,7 +229,7 @@ describe("an agent that fails", () => {
   it("limits the handshake", async () => {
     behave({ silent: "session/new" });
     expect(await start(steps(), {}, { call_ms: 400 }).failed()).toBe("Grok Build did not answer session/new within 0.4 s");
-    expect(await start(steps(), {}, { launch_ms: 20 }, () => new Promise(() => undefined)).failed()).toBe("Grok Build did not start within 0.02 s");
+    expect(await start(steps(), {}, { launch_ms: 20, stop_ms: 20 }, () => new Promise(() => undefined)).failed()).toBe("Grok Build did not start within 0.02 s");
   });
 
   it("says that the login was refused", async () => {
@@ -232,6 +263,51 @@ describe("an agent that fails", () => {
     ["a line without end", ["flood", 17 * 1024 * 1024], "sent a line of more than"],
   ] as const)("ends the session after %s", async (_name, step, text) => {
     expect(await start(steps([...step] as never, ["hang"])).failed()).toContain(text);
+  });
+
+  it.each([
+    ["a nested id", `{"method":"x","id":${"[".repeat(100_000)}${"]".repeat(100_000)}}`, "a request with an id that is not valid"],
+    ["an id that is no number", '{"method":"x","id":1e999}', "a request with an id that is not valid"],
+    ["a long id", JSON.stringify({ method: "x", id: "a".repeat(201) }), "a request with an id that is not valid"],
+    ["a null id", '{"method":"x","id":null}', "a request with an id that is not valid"],
+  ])("ends only the session after a request with %s", async (_name, line, text) => {
+    expect(await start(steps(["raw", line], ["hang"])).failed()).toContain(text);
+  });
+
+  it("reads valid JSON that is made to break a reader", async () => {
+    const deep = `${'{"a":'.repeat(50_000)}1${"}".repeat(50_000)}`;
+    const update = (rest: string) => `{"method":"session/update","params":{"sessionId":"fake-session-1","update":{"sessionUpdate":"tool_call",${rest}}}}`;
+    const run = start(
+      steps(
+        ["raw", update(`"toolCallId":"t1","kind":"execute","status":"completed","rawInput":${deep}`)],
+        ["raw", update(`"toolCallId":"${"i".repeat(5_000)}","status":"completed","rawInput":{"__proto__":{"x":1},"${"k".repeat(300_000)}":1},"_meta":{"__proto__":null}`)],
+        ["raw", update('"toolCallId":"t3\\ud800","status":"completed","rawInput":{"n":1e999,"s":"\\udfff"},"rawOutput":{"exit_code":-1e999},"content":[[[]],null,7,{"type":"content","content":null}]')],
+        ["raw", `{"method":"session/update","params":${deep}}`],
+        ["raw", `{"method":"x","id":"deep","params":${deep}}`],
+        ["text", "still here"],
+      ),
+    );
+    expect(await run.turn(1)).toMatchObject({ outcome: "success" });
+    expect(run.events.map(guardEvent).filter((event) => event.type === "log")).toEqual([]);
+    expect(run.of("tool.finished")).toHaveLength(3);
+    expect(run.of("tool.started")[0]?.input).toContain("nested too deep");
+    expect(run.of("message.assistant")[0]?.text).toBe("still here");
+  });
+
+  it("does not keep answers that the agent never reads", async () => {
+    const launch: LaunchAgent = async (...args) => {
+      const agent = await fake.launch(...args);
+      const { stdin } = agent.child;
+      Object.defineProperty(stdin, "writableLength", { get: () => 5 * 1024 * 1024 });
+      return agent;
+    };
+    expect(await start(steps(["call", "x"], ["hang"]), {}, {}, launch).failed()).toBe("Grok Build does not read the answers to its requests");
+  });
+
+  it("limits the open tool calls and the updates of one turn", async () => {
+    const line = (id: string, session: number) => JSON.stringify({ method: "session/update", params: { sessionId: `fake-session-${session}`, update: { sessionUpdate: "tool_call", toolCallId: id } } });
+    expect(await start(steps(["burst", { lines: 1_001, line: line("t#", 1) }], ["hang"])).failed()).toBe("Grok Build has more than 1000 open tool calls");
+    expect(await start(steps(["burst", { lines: 100_001, line: line("t", 2) }], ["hang"])).failed()).toBe("Grok Build sent more than 100000 updates in one turn");
   });
 
   it("answers a request that it does not know with an error and goes on", async () => {
@@ -290,6 +366,50 @@ describe("limits", () => {
     expect(await run.turn(2)).toMatchObject({ outcome: "budget_exceeded", summary: expect.stringContaining("did not say what an earlier turn cost") });
   });
 
+  it.each([
+    ["no cost", { usage: false }],
+    ["a negative cost", { ticks: -1 }],
+    ["a cost that is too large to be one", { ticks: 1e300 }],
+    ["a cost of zero after work of the model", { ticks: 0 }],
+  ] as const)("does not believe %s", async (_name, end) => {
+    const run = start(steps(["text", "work"], ["end", end]), { limits: { max_cost_usd: 5 } });
+    expect((await run.turn(1)).usage).toMatchObject({ incomplete: true });
+    run.session.send(steps());
+    expect(await run.turn(2)).toMatchObject({ outcome: "budget_exceeded" });
+  });
+
+  const seen = (use: Partial<ModelUse>): LaunchAgent => async (...args) => ({ ...(await fake.launch(...args)), model_use: () => ({ requests: 1, counted: 1, input_tokens: 5, output_tokens: 1, cost_usd: 0, ...use }) });
+
+  it.each([
+    ["the number of the proxy when it is higher", { ticks: 1e9 }, { cost_usd: 0.4 }, { cost_usd_estimate: 0.4 }, true],
+    ["the number of the agent when it is higher", { ticks: 1e9 }, { cost_usd: 0.01 }, { cost_usd_estimate: 0.1 }, true],
+    ["the number of the proxy when the agent says none", { usage: false }, { cost_usd: 0.4 }, { cost_usd_estimate: 0.4 }, true],
+    ["the cost as known when only a small extra call was not seen", { ticks: 1e9 }, { requests: 2, cost_usd: 0.09 }, { cost_usd_estimate: 0.1, incomplete: true }, true],
+    ["no proxy number as the whole cost when a call was not seen and the agent says nothing", { usage: false }, { requests: 2, cost_usd: 0.01 }, { cost_usd_estimate: 0.01, incomplete: true }, false],
+    ["a cost of zero with a request as unknown", { ticks: 0 }, {}, { incomplete: true }, false],
+  ] as const)("takes %s", async (_name, end, use, usage, goesOn) => {
+    const run = start(steps(["end", end]), { limits: { max_cost_usd: 5 } }, {}, seen(use));
+    const got = (await run.turn(1)).usage;
+    expect({ cost_usd_estimate: got?.cost_usd_estimate, incomplete: got?.incomplete }).toEqual({ cost_usd_estimate: undefined, incomplete: undefined, ...usage });
+    run.session.send(steps(["text", "more"]));
+    expect((await run.turn(2)).outcome).toBe(goesOn ? "success" : "budget_exceeded");
+  });
+
+  it("takes a cost of zero for a turn without work of the model", async () => {
+    const run = start(steps(["end", { ticks: 0 }]), { limits: { max_cost_usd: 5 } });
+    expect((await run.turn(1)).usage).toMatchObject({ cost_usd_estimate: 0 });
+  });
+
+  it("gives the end of the turn also with numbers that no event can have", async () => {
+    const run = start(steps(["answer", { input: 1e300, output: Number.MAX_SAFE_INTEGER }], ["answer", { input: 5, output: Number.MAX_SAFE_INTEGER }], ["end", { totals: { inputTokens: 1e300, outputTokens: 1e300, numTurns: 1e300, cachedReadTokens: -1 } }]));
+    await run.turn(1);
+    run.session.send(steps(["end", { totals: { inputTokens: Number.MAX_SAFE_INTEGER, outputTokens: Number.MAX_SAFE_INTEGER } }]));
+    await run.turn(2);
+    run.session.send(steps(["end", { totals: { inputTokens: Number.MAX_SAFE_INTEGER, outputTokens: Number.MAX_SAFE_INTEGER } }]));
+    await run.turn(3);
+    expect(run.events.map(guardEvent).filter((event) => event.type === "log")).toEqual([]);
+  });
+
   it("cancels a turn that wants more model calls than max_turns", async () => {
     const run = start(steps(["answer", { input: 5, output: 1 }], ["tool", { id: "t1", open: true }], ["wait"]), { limits: { max_turns: 1 } });
     expect(await run.turn(1)).toMatchObject({ outcome: "max_turns" });
@@ -297,6 +417,28 @@ describe("limits", () => {
 });
 
 describe("the check of the guarded files", () => {
+  it("runs at most once per interval during a turn, and always after it", async () => {
+    let checks = 0;
+    const line = JSON.stringify({ method: "session/update", params: { sessionId: "fake-session-1", update: { sessionUpdate: "tool_call", toolCallId: "t#", kind: "execute", status: "completed" } } });
+    const run = start(steps(["burst", { lines: 2_000, line }]), { after_bash: () => (checks++, null) });
+    await run.turn(1);
+    expect(run.of("tool.finished")).toHaveLength(2_000);
+    expect(checks).toBe(2);
+  });
+
+  it("checks late what ended between two checks, while the turn goes on", async () => {
+    let checks = 0;
+    const run = start(steps(["tool", { id: "t1" }], ["tool", { id: "t2" }], ["hang"]), { after_bash: () => (++checks === 2 ? "the git config changed" : null) }, { check_ms: 50 });
+    expect(await run.failed()).toBe("the git config changed");
+    expect(checks).toBe(2);
+  });
+
+  it("does not lose a check that waits when the agent fails", async () => {
+    let checks = 0;
+    const run = start(steps(["tool", { id: "t1" }], ["tool", { id: "t2" }], ["raw", "no json"], ["hang"]), { after_bash: () => (++checks === 2 ? "the git config changed" : null) });
+    expect(await run.failed()).toBe("the git config changed");
+  });
+
   it("runs after each command and after the turn, when the agent is gone", async () => {
     const stopped: (boolean | undefined)[] = [];
     const run = start(steps(["tool", { id: "t1" }], ["tool", { id: "t2", name: "read_file", kind: "read" }], ["tool", { id: "t3", exit: 1, output: "red" }]), {
@@ -304,7 +446,7 @@ describe("the check of the guarded files", () => {
         stopped.push(fake.launched[0]?.stopped);
         return null;
       },
-    });
+    }, { check_ms: 0 });
     await run.turn(1);
     expect(stopped).toEqual([false, false, true]);
     expect(run.of("tool.finished").at(-1)).toMatchObject({ is_error: true, output: "Exit code 1\nred" });

@@ -5,6 +5,12 @@ import { redactText } from "../session/redact.ts";
 // JSON-RPC 2.0 over the standard streams of an agent, one message per line, as the Agent Client Protocol asks.
 
 export const MAX_LINE_BYTES = 16 * 1024 * 1024;
+// A process of an agent lives for one turn, so this is also the limit of a turn.
+export const MAX_RECEIVED_BYTES = 512 * 1024 * 1024;
+// Answers that the agent did not read.
+const MAX_UNREAD_BYTES = 4 * 1024 * 1024;
+const MAX_ID = 200;
+const MAX_ERROR_TEXT = 2_000;
 const MAX_STDERR = 4_000;
 // A program that the agent left behind can hold its streams open after the agent is gone.
 const CLOSE_AFTER_EXIT_MS = 1_000;
@@ -30,6 +36,11 @@ export interface AcpHandlers {
   request(method: string, params: Fields): Fields | undefined;
 }
 
+export interface AcpLimits {
+  line_bytes: number;
+  received_bytes: number;
+}
+
 interface Waiting {
   resolve: (result: Fields) => void;
   reject: (error: Error) => void;
@@ -40,25 +51,27 @@ export class AcpConnection {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly handlers: AcpHandlers;
   private readonly title: string;
-  private readonly max: number;
+  private readonly limits: AcpLimits;
   private readonly waiting = new Map<number, Waiting>();
   private nextId = 1;
-  private parts: Buffer[] = [];
+  private line = Buffer.alloc(0);
   private size = 0;
+  private received = 0;
   private stderr = "";
   private failure: Error | null = null;
 
-  constructor(child: ChildProcessWithoutNullStreams, title: string, handlers: AcpHandlers, maxLineBytes = MAX_LINE_BYTES) {
+  constructor(child: ChildProcessWithoutNullStreams, title: string, handlers: AcpHandlers, limits: Partial<AcpLimits> = {}) {
     this.child = child;
     this.title = title;
     this.handlers = handlers;
-    this.max = maxLineBytes;
-    child.stdout.on("data", (chunk: Buffer) => this.read(chunk));
-    child.stderr.on("data", (chunk: Buffer) => (this.stderr = (this.stderr + chunk.toString("utf8")).slice(-MAX_STDERR)));
-    // A write to an agent that is gone: its exit says more.
-    child.stdin.on("error", () => undefined);
+    this.limits = { line_bytes: MAX_LINE_BYTES, received_bytes: MAX_RECEIVED_BYTES, ...limits };
+    child.stdout.on("data", (chunk: Buffer) => this.guarded(() => this.read(chunk)));
+    child.stderr.on("data", (chunk: Buffer) => this.guarded(() => (this.stderr = (this.stderr + chunk.subarray(-4 * MAX_STDERR).toString("utf8")).slice(-MAX_STDERR))));
+    // A stream that breaks because the agent is gone: its exit says more.
+    for (const stream of [child.stdin, child.stdout, child.stderr]) stream.on("error", () => undefined);
     child.on("error", (err) => this.fail(`${title} could not run: ${errorText(err)}`));
-    const ended = (code: number | null, signal: NodeJS.Signals | null) => this.fail(`${title} ended unexpectedly (${signal === null ? `exit code ${code}` : `signal ${signal}`})${this.lastWords()}`);
+    const ended = (code: number | null, signal: NodeJS.Signals | null) =>
+      this.guarded(() => this.fail(`${title} ended unexpectedly (${signal === null ? `exit code ${code}` : `signal ${signal}`})${this.lastWords()}`));
     child.on("close", ended);
     child.on("exit", (code, signal) => void setTimeout(() => ended(code, signal), CLOSE_AFTER_EXIT_MS).unref());
     if (child.exitCode !== null || child.signalCode !== null) ended(child.exitCode, child.signalCode);
@@ -69,7 +82,7 @@ export class AcpConnection {
     if (this.failure !== null) return Promise.reject(this.failure);
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = ms === undefined ? undefined : setTimeout(() => this.fail(`${this.title} did not answer ${method} within ${ms / 1000} s${this.lastWords()}`), ms);
+      const timer = ms === undefined ? undefined : setTimeout(() => this.guarded(() => this.fail(`${this.title} did not answer ${method} within ${ms / 1000} s${this.lastWords()}`)), ms);
       this.waiting.set(id, { resolve, reject, timer });
       this.write({ id, method, params });
     });
@@ -82,12 +95,22 @@ export class AcpConnection {
   fail(reason: string): void {
     if (this.failure !== null) return;
     this.failure = new Error(reason);
-    this.parts = [];
+    this.line = Buffer.alloc(0);
     for (const { reject, timer } of this.waiting.values()) {
       clearTimeout(timer);
       reject(this.failure);
     }
     this.waiting.clear();
+  }
+
+  // Every message is the word of a program that nobody trusts. An error that it causes ends this session; thrown out of a
+  // listener it would end the whole runner.
+  private guarded(work: () => void): void {
+    try {
+      work();
+    } catch (err) {
+      this.fail(`a message of ${this.title} could not be handled: ${errorText(err).slice(0, MAX_ERROR_TEXT)}`);
+    }
   }
 
   private lastWords(): string {
@@ -100,20 +123,32 @@ export class AcpConnection {
   }
 
   private read(chunk: Buffer): void {
+    this.received += chunk.length;
+    if (this.received > this.limits.received_bytes) return this.fail(`${this.title} sent more than ${this.limits.received_bytes} bytes in one turn`);
     let rest = chunk;
     while (this.failure === null) {
       const end = rest.indexOf(10);
       const part = end < 0 ? rest : rest.subarray(0, end);
-      this.size += part.length;
-      if (this.size > this.max) return this.fail(`${this.title} sent a line of more than ${this.max} bytes`);
-      if (part.length > 0) this.parts.push(part);
+      if (this.size + part.length > this.limits.line_bytes) return this.fail(`${this.title} sent a line of more than ${this.limits.line_bytes} bytes`);
+      this.keep(part);
       if (end < 0) return;
-      const line = Buffer.concat(this.parts).toString("utf8").trim();
-      this.parts = [];
+      const line = this.line.toString("utf8", 0, this.size).trim();
+      if (this.line.length > 1024 * 1024) this.line = Buffer.alloc(0);
       this.size = 0;
       if (line !== "") this.take(line);
       rest = rest.subarray(end + 1);
     }
+  }
+
+  // One buffer that doubles: a list of the parts would grow without limit when they come byte by byte.
+  private keep(part: Buffer): void {
+    if (this.size + part.length > this.line.length) {
+      const larger = Buffer.allocUnsafe(Math.max(64 * 1024, 2 * this.line.length, this.size + part.length));
+      this.line.copy(larger, 0, 0, this.size);
+      this.line = larger;
+    }
+    part.copy(this.line, this.size);
+    this.size += part.length;
   }
 
   private take(line: string): void {
@@ -121,13 +156,14 @@ export class AcpConnection {
     try {
       message = JSON.parse(line);
     } catch {
-      return this.fail(`${this.title} sent a line that is not JSON`);
+      return this.fail(`${this.title} sent a line that is not JSON: ${JSON.stringify(redactText(line.slice(0, 1_000)).slice(0, 200))}${this.lastWords()}`);
     }
     if (message === null || typeof message !== "object" || Array.isArray(message)) return this.fail(`${this.title} sent a line that is not a JSON-RPC message`);
     const { id, method, params, result, error } = message as Fields;
     if (typeof method === "string") {
       if (id === undefined) return this.handlers.notification(method, fields(params));
-      return this.answer(id, method, fields(params));
+      if (!(typeof id === "string" ? id.length <= MAX_ID : Number.isFinite(id))) return this.fail(`${this.title} sent a request with an id that is not valid`);
+      return this.answer(id as string | number, method, fields(params));
     }
     const waiting = typeof id === "number" ? this.waiting.get(id) : undefined;
     if (waiting === undefined) return;
@@ -135,15 +171,12 @@ export class AcpConnection {
     clearTimeout(waiting.timer);
     if (error === undefined || error === null) return waiting.resolve(fields(result));
     const { code, message: text } = fields(error);
-    waiting.reject(new AcpError(typeof code === "number" ? code : INTERNAL_ERROR, typeof text === "string" && text !== "" ? text : "no reason given"));
+    waiting.reject(new AcpError(typeof code === "number" ? code : INTERNAL_ERROR, typeof text === "string" && text !== "" ? text.slice(0, MAX_ERROR_TEXT) : "no reason given"));
   }
 
-  private answer(id: unknown, method: string, params: Fields): void {
-    try {
-      const result = this.handlers.request(method, params);
-      this.write(result === undefined ? { id, error: { code: METHOD_NOT_FOUND, message: `${method} is not available here` } } : { id, result });
-    } catch (err) {
-      this.write({ id, error: { code: INTERNAL_ERROR, message: errorText(err) } });
-    }
+  private answer(id: string | number, method: string, params: Fields): void {
+    if (this.child.stdin.writableLength > MAX_UNREAD_BYTES) return this.fail(`${this.title} does not read the answers to its requests`);
+    const result = this.handlers.request(method, params);
+    this.write(result === undefined ? { id, error: { code: METHOD_NOT_FOUND, message: `${method.slice(0, 100)} is not available here` } } : { id, result });
   }
 }

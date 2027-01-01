@@ -208,6 +208,8 @@ export type Facts = {
   live: Set<string>;
   // The implement and review sessions that ended by themselves since the last stage.started.
   lost_sessions: Map<string, EventOf<"session.ended">>;
+  // The session of the open stage failed before it had an id, so lost_sessions cannot name it.
+  failed_start: EventOf<"session.ended"> | undefined;
   // Those of them of which the server only knows that the end of the last turn is among the lost events.
   lost_turns: Set<string>;
   // How many runner events the server knows to be lost, for the whole run.
@@ -463,6 +465,7 @@ export const emptyFacts = (): Facts => ({
   review_session: null,
   live: new Set(),
   lost_sessions: new Map(),
+  failed_start: undefined,
   lost_turns: new Set(),
   lost_events: 0,
   usage: new Map(),
@@ -608,6 +611,7 @@ export function foldFacts(facts: Facts, envelope: EventEnvelope): void {
       }
       facts.live.add(sid);
       if ((event.agent ?? DEFAULT_AGENT) !== DEFAULT_AGENT) facts.other_agents.add(sid);
+      facts.failed_start = undefined;
       facts.session_others.set(sid, sumUsage([...facts.usage].flatMap(([other, usage]) => (other === sid ? [] : [usage])))?.cost_usd_estimate ?? 0);
       // A change is refused while a session.start may be on its way, so this is the limit the start carried.
       if (facts.cost_limit !== undefined) facts.session_budget.set(sid, facts.cost_limit);
@@ -624,7 +628,11 @@ export function foldFacts(facts: Facts, envelope: EventEnvelope): void {
       break;
     }
     case "session.ended": {
-      if (sid === null) break;
+      if (sid === null) {
+        // Every other session that can end has an id. A stop is not an error: the start is sent again, or nothing follows.
+        if (event.outcome === "error" && facts.stage?.open === true) facts.failed_start = event;
+        break;
+      }
       facts.live.delete(sid);
       if (event.outcome === "closed") facts.replaced_sessions.add(sid);
       // The cost of a turn that got no result is not in what the session reported.
@@ -932,6 +940,7 @@ export function foldFacts(facts: Facts, envelope: EventEnvelope): void {
       }
       break;
     case "plan.requested":
+      facts.failed_start = undefined;
       facts.plan = foldPlan(facts.plan, event);
       // A repeated request of a session that never started keeps the one to go on from.
       facts.plan_resume = facts.plan_session ?? facts.plan_resume;
@@ -961,6 +970,7 @@ export function foldFacts(facts: Facts, envelope: EventEnvelope): void {
       if (event.stage === "deliver") facts.delivered_tree = facts.stage.automatic ? facts.decision?.tree : facts.evaluations.findLast((e) => e.decision === "approve")?.tree;
       facts.turns = [];
       facts.lost_sessions = new Map();
+      facts.failed_start = undefined;
       facts.lost_turns = new Set();
       facts.stage_delivery = undefined;
       facts.stage_repo_deliveries = new Map();

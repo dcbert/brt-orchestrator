@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AGENT_NOT_READY, type Command, type MachineAgent } from "@brt/protocol";
+import { AcpMapper } from "../agents/acp-mapper.ts";
 import { fakeLaunch, steps } from "../testing/acp-test-support.ts";
 import { must, waitFor } from "../testing/test-support.ts";
 import { clonePath, hub, makeRunner, ofType, restartRunner, root, stateDir, stopRunner, ticketStart, useTicketFixture } from "../testing/ticket-test-support.ts";
@@ -22,6 +23,7 @@ describe("a run with another agent", () => {
     const fake = fakeLaunch(root);
     return { fake, options: { agents: { launch: fake.launch, list: () => list } } satisfies Partial<RunnerOptions> };
   };
+  const sessionId = (): string => must(hub.events("r1").find((one) => one.event.type === "session.started")?.session_id);
   const ended = (count: number) => waitFor(() => ofType("r1", "turn.ended").length === count);
 
   it("does a typed task: a build that writes, a message, and a review that only reads", async () => {
@@ -33,7 +35,7 @@ describe("a run with another agent", () => {
     await ended(1);
     expect(readFileSync(join(clone, "ok.txt"), "utf8")).toBe("from the agent\n");
     expect(ofType("r1", "session.started")[0]).toMatchObject({ agent: "grok", agent_version: "9.9", model: "fake-2", stage: "implement", read_only: false });
-    expect(await hub.command("c3", { type: "session.send", run_id: "r1", session_id: "fake-session-1", text: steps(["text", "again"]), source: "orchestrator" })).toMatchObject({ ok: true });
+    expect(await hub.command("c3", { type: "session.send", run_id: "r1", session_id: sessionId(), text: steps(["text", "again"]), source: "orchestrator" })).toMatchObject({ ok: true });
     await ended(2);
 
     expect(await hub.command("c4", session({ stage: "review", read_only: true, prompt: steps(["text", "no blocker"]) }))).toMatchObject({ ok: true });
@@ -60,7 +62,7 @@ describe("a run with another agent", () => {
     expect(JSON.parse(readFileSync(join(stateDir, "runs", "r1", "brt-run.json"), "utf8"))).toMatchObject({ agent: "grok" });
     const { fake, options } = agents();
     await restartRunner(undefined, null, options);
-    const again = session({ prompt: "full", resume: { session_id: "fake-session-1", prompt: steps(["text", "still Grok"]) } });
+    const again = session({ prompt: "full", resume: { session_id: sessionId(), prompt: steps(["text", "still Grok"]) } });
     delete (again as { agent?: unknown }).agent;
     expect(await hub.command("c3", again)).toMatchObject({ ok: true });
     await ended(2);
@@ -113,6 +115,34 @@ describe("a run with another agent", () => {
     await hub.command("c2", session({ prompt: steps(["exit", 4]) }));
     await waitFor(() => ofType("r1", "session.ended").length === 1);
     expect(ofType("r1", "session.ended")[0]).toMatchObject({ outcome: "error", reason: expect.stringContaining("Grok Build ended unexpectedly (exit code 4)") });
+  });
+
+  it("starts no review after the agent made an AGENTS.md in the clone", async () => {
+    makeRunner(undefined, null, agents().options);
+    await hub.command("c1", typed());
+    await hub.command("c2", session({ prompt: steps(["write", join(clonePath("r1"), "AGENTS.md")]) }));
+    await waitFor(() => ofType("r1", "session.ended").length === 1);
+    expect(ofType("r1", "turn.ended")).toHaveLength(0);
+    expect(await hub.command("c3", session({ stage: "review", read_only: true }))).toMatchObject({ ok: false, error: expect.stringContaining("AGENTS.md") });
+  });
+
+  it("refuses a session with the id of an earlier one of the run, and stops its agent", async () => {
+    const { fake, options } = agents();
+    makeRunner(undefined, null, options);
+    await hub.command("c1", typed());
+    await hub.command("c2", session());
+    await ended(1);
+    const taken = sessionId();
+    const map = vi.spyOn(AcpMapper.prototype, "map").mockImplementationOnce(function (this: AcpMapper) {
+      this.session_id = taken;
+      return [{ agent_id: null, event: { type: "session.started", model: "m", cwd: "/", permission_mode: "x" } }];
+    });
+    await hub.command("c3", session({ stage: "review", read_only: true, prompt: steps(["wait"]) }));
+    await waitFor(() => ofType("r1", "session.ended").length === 1 && fake.launched[1]?.stopped === true);
+    map.mockRestore();
+    const last = must(hub.events("r1").at(-1));
+    expect(last).toMatchObject({ session_id: null, event: { type: "session.ended", outcome: "error", reason: "Grok Build gave its session the id of an earlier session of this run" } });
+    expect(ofType("r1", "session.started")).toHaveLength(1);
   });
 
   it("stops the session when a command changed a guarded file", async () => {

@@ -20,7 +20,8 @@ export type Step =
   | ["exit", number]
   | ["wait"]
   | ["hang"]
-  | ["end", { stop?: string; ticks?: number; usage?: false }]
+  | ["burst", { lines: number; line: string }]
+  | ["end", { stop?: string; ticks?: number; usage?: false; totals?: Record<string, number> }]
   | ["fail", { code: number; message: string }];
 
 const [dir = ".", , model] = process.argv.slice(2);
@@ -78,13 +79,14 @@ async function prompt(id: unknown, text: string): Promise<void> {
     else if (kind === "write") writeFileSync(String(arg), "from the agent\n");
     else if (kind === "raw") process.stdout.write(`${String(arg)}\n`);
     else if (kind === "flood") process.stdout.write("x".repeat(Number(arg)));
+    else if (kind === "burst") for (let n = 0; n < Number(given.lines); n++) process.stdout.write(`${String(given.line).replaceAll("#", String(n))}\n`);
     else if (kind === "exit") process.exit(Number(arg));
     else if (kind === "wait") return end(await waiting);
     else if (kind === "hang") return;
     else if (kind === "fail") return out({ id, error: arg });
     else if (kind === "end") {
       if (given.usage === false) return out({ id, result: { stopReason: given.stop ?? "end_turn" } });
-      return end(String(given.stop ?? "end_turn"), given.ticks === undefined ? {} : { costUsdTicks: given.ticks });
+      return end(String(given.stop ?? "end_turn"), { ...(given.ticks === undefined ? {} : { costUsdTicks: given.ticks }), ...(given.totals as Fields | undefined) });
     }
   }
   end("end_turn");

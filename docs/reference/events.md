@@ -37,7 +37,7 @@ The API and the feed wrap stored events as `{ cursor, envelope }`. The cursor is
 | `agent.ended` | A subagent ended (`completed`, `failed`, `stopped`), with its own usage, tool count, time and context size. |
 | `usage.updated` | Running token and cost total of the session, subagents included. `incomplete: true` when the session ended in the middle of a turn and Claude Code gave no total for it: the real figures are at least these. A stop with a turn open interrupts it first, so its usage usually comes complete, with cost. |
 | `turn.ended` | One result of Claude Code: `success`, `error`, `interrupted`, `max_turns` or `budget_exceeded`. `problem` says why the turn could not run and what to do (the worker has no Claude login); the run takes it as its reason. The session stays usable for a follow-up. |
-| `session.ended` | The session accepts no more messages: `stopped`, `error`, or `closed` (the orchestrator ended it and the run goes on). |
+| `session.ended` | The session accepts no more messages: `stopped`, `error`, or `closed` (the orchestrator ended it and the run goes on). With `error` and no `session_id` the session failed before it started: a ticket run then needs attention with the reason, and a message starts a new session. |
 
 The stats view and `GET /api/runs/:id/stats` (see [rest-api.md](rest-api.md#statistics-of-a-run)) are built from `usage.updated`, `turn.ended` (`duration_ms`), `tool.started`, `tool.finished` (`is_error`), `policy.denied` and the stage events. No event carries them.
 

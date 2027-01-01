@@ -9,16 +9,16 @@ const PROGRAM = fileURLToPath(new URL("./fake-acp-agent.ts", import.meta.url));
 
 export const steps = (...list: Step[]): string => JSON.stringify(list);
 
-export const FAKE_PROFILE: AgentProfile = { name: "grok", args: ({ model }) => (model === undefined ? [] : ["--model", model]), env: () => ({}), auth_method: "cached_token" };
+export const FAKE_PROFILE: AgentProfile = { name: "grok", args: ({ model }) => (model === undefined ? [] : ["--model", model]), env: () => ({}), auth_method: "cached_token", reports_cost: true };
 
 type Logged = Record<string, unknown> & { method?: string; params?: Record<string, unknown>; start?: string[]; pid?: number };
 
 /** Starts the fake agent without a sandbox. env: read at each start. */
 export function fakeLaunch(dir: string, env: () => Record<string, string> = () => ({})) {
-  const launched: { options: Parameters<LaunchAgent>[1]; stopped: boolean }[] = [];
-  const launch: LaunchAgent = async (profile, options) => {
+  const launched: { options: Parameters<LaunchAgent>[1]; home: string; stopped: boolean }[] = [];
+  const launch: LaunchAgent = async (profile, options, home) => {
     const child = spawn(process.execPath, [PROGRAM, dir, ...profile.args(options)], { stdio: "pipe", cwd: options.cwd, env: { PATH: process.env.PATH, ...env() } });
-    const entry = { options, stopped: false };
+    const entry = { options, home, stopped: false };
     launched.push(entry);
     const gone = new Promise<void>((resolve) => child.once("exit", () => resolve()));
     return {
