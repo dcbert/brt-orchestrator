@@ -1,3 +1,4 @@
+import { AgentName } from "../runs/agents.ts";
 import { KeptChange } from "../runs/typed-task.ts";
 import { z } from "zod";
 import { RepoRemote } from "../delivery/forge-project.ts";
@@ -19,6 +20,9 @@ const SessionStarted = z.object({
   cwd: z.string(),
   permission_mode: z.string(),
   claude_code_version: z.string().optional(),
+  // The agent of this session and its version. Absent: Claude, whose version is claude_code_version.
+  agent: AgentName.optional(),
+  agent_version: z.string().optional(),
   // The stage this session works for. Absent in prompt runs.
   stage: Stage.optional(),
   // true: the session cannot write files (review).

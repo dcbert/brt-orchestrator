@@ -1,3 +1,4 @@
+import { AgentName } from "../runs/agents.ts";
 import { z } from "zod";
 import { FORGE_PROJECT_PATTERN, Id, Limits, PickedRepos, RepoAlias, RepoTree, RunBranchName, TicketRef, WorkspaceName } from "../models.ts";
 import { MERGE_LIMITS, MergeCommandId, MergeKind, MergeTarget } from "../delivery/merge.ts";
@@ -52,6 +53,8 @@ const RunStartBase = {
   // Alias of the repo in the worker's workflow.env REPOS list.
   repo: z.string().min(1),
   model: z.string().optional(),
+  // Absent: Claude. Another agent is sent only to a machine that lists it in `agents` of its hello.
+  agent: AgentName.optional(),
   limits: Limits.default({}),
 };
 
@@ -114,6 +117,8 @@ const SessionStart = z.object({
   // The planning session of a run with a plan step. Always read_only.
   plan: z.literal(true).optional(),
   model: z.string().optional(),
+  // As in run.start.
+  agent: AgentName.optional(),
   limits: Limits.default({}),
   // The session may ask the server for memory nodes with memory.query. Sent only to a runner with the capability
   // "memory" (MEMORY), for a ticket run that has memory on.

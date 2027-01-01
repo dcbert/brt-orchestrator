@@ -1,3 +1,4 @@
+import { AgentName, MachineAgent } from "../runs/agents.ts";
 import { TypedTask } from "../runs/typed-task.ts";
 import { z } from "zod";
 import { EventEnvelope } from "./events.ts";
@@ -111,6 +112,8 @@ export const Run = z.object({
   // before this field existed. It stays set after the run is placed.
   pinned_machine_id: Id.optional(),
   model: z.string().optional(),
+  // The coding agent of the run, written once at creation. Absent: Claude.
+  agent: AgentName.optional(),
   // Prompt runs: the total of the session. Ticket runs: the sum over all sessions of the run.
   usage: Usage.optional(),
   limits: Limits.optional(),
@@ -445,6 +448,8 @@ export const Machine = z.object({
   last_seen: Timestamp.nullable(),
   runner_version: z.string(),
   claude_code_version: z.string().optional(),
+  // From the runner's hello. Absent: an older runner, which has Claude only.
+  agents: z.array(MachineAgent).optional(),
   // Set by the user: use at most this many slots of the machine. The smaller of this and `capacity` counts.
   slot_limit: z.number().int().positive().optional(),
   // From the runner's hello. A ticket run is placed only on a machine with "ticket".
@@ -509,6 +514,8 @@ const CreateRunBase = {
   machine_id: Id.optional(),
   labels: MachineLabels.default([]),
   model: z.string().optional(),
+  // Absent: the default agent of the settings (agentForRun).
+  agent: AgentName.optional(),
   // Only new runs have the cap: stored runs and templates keep any positive value.
   limits: Limits.extend({ max_cost_usd: z.number().positive().max(MAX_COST_LIMIT_USD).optional() }).default({}),
   // The person wants no limit: the preset's limit is not applied either. A limit in `limits` still counts.
@@ -728,6 +735,8 @@ export const RunTemplate = z.object({
   picked_repos: PickedRepos.optional(),
   labels: MachineLabels.default([]),
   model: z.string().optional(),
+  // Absent: the template says nothing, so the default agent counts.
+  agent: AgentName.optional(),
   limits: Limits.default({}),
   // What the form held, when not a limit of its own (that one is in `limits`). "default": the default limit. "none": the
   // person removed the limit, that of a preset too. Absent: the template says nothing, so it gets no default.
@@ -776,6 +785,8 @@ export const Settings = z.object({
   presets: z.array(RunPreset).optional(),
   // Read with newRunCostLimit.
   new_run_cost_limit_usd: z.number().positive().nullable().optional(),
+  // The agent of a new run that names none. Absent: Claude.
+  default_agent: AgentName.optional(),
 });
 export type Settings = z.infer<typeof Settings>;
 
