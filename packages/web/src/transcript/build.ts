@@ -147,7 +147,7 @@ function revertMergeWords(state: string | undefined, code: string | undefined, f
 type ToolItem = Extract<TranscriptItem, { kind: "tool" }>;
 type AgentItem = Extract<TranscriptItem, { kind: "agent" }>;
 
-const SUMMARY_KEYS = ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt", "skill"];
+const SUMMARY_KEYS = ["command", "file_path", "target_file", "path", "pattern", "url", "query", "description", "prompt", "skill", "target_directory"];
 
 export function summarizeToolInput(name: string, input: unknown): string {
   if (typeof input === "string") return firstLine(input);
