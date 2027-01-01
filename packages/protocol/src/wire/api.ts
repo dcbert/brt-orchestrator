@@ -829,6 +829,8 @@ export const SettingsUpdate = Settings.extend({
   presets: z.array(PresetUpdate).optional(),
   // Absent keeps the stored value; null switches the default off.
   new_run_cost_limit_usd: z.number().positive().max(MAX_COST_LIMIT_USD).nullable().optional(),
+  // Absent keeps the stored value; "claude" goes back to the default.
+  default_agent: AgentName.optional(),
 });
 export type SettingsUpdate = z.infer<typeof SettingsUpdate>;
 
@@ -956,6 +958,7 @@ export function applySettingsUpdate(stored: Settings, update: SettingsUpdate): S
   if (stored.advice !== undefined) next.advice = next.advice === undefined ? stored.advice : { ...next.advice, rules: { ...stored.advice.rules, ...next.advice.rules } };
   if (next.change_request_notice === undefined && stored.change_request_notice !== undefined) next.change_request_notice = stored.change_request_notice;
   if (next.new_run_cost_limit_usd === undefined && stored.new_run_cost_limit_usd !== undefined) next.new_run_cost_limit_usd = stored.new_run_cost_limit_usd;
+  if (next.default_agent === undefined && stored.default_agent !== undefined) next.default_agent = stored.default_agent;
   if (next.projects === undefined && stored.projects !== undefined) next.projects = stored.projects;
   const saved = presets === undefined ? stored.presets : applyPresetsUpdate(stored.presets, presets);
   if (saved !== undefined) next.presets = saved;

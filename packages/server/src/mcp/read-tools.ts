@@ -1,4 +1,4 @@
-import { BUILTIN_PRESETS, RunState, defaultPresetOf, checkScope, projectIdOf, runCost, type Run } from "@brt/protocol";
+import { AGENT_NAMES, AGENT_TITLES, BUILTIN_PRESETS, DEFAULT_AGENT, EXPERIMENTAL_AGENTS, agentProblem, agentRefusal, RunState, defaultPresetOf, checkScope, projectIdOf, runCost, type Run } from "@brt/protocol";
 import { z } from "zod";
 import { HttpError } from "../http-error.ts";
 import type { Orchestrator } from "../orchestrator/orchestrator.ts";
@@ -37,6 +37,7 @@ function summary(run: Run, { orchestrator, base }: ToolContext) {
     project: projectIdOf(run, projects),
     ...(run.ticket === undefined ? {} : { ticket: run.ticket.key ?? run.ticket.number }),
     ...(run.stage === undefined ? {} : { stage: run.stage }),
+    ...(run.agent === undefined ? {} : { agent: run.agent }),
     created_at: run.created_at,
     updated_at: run.updated_at,
     ...(run.started_by?.user === undefined ? {} : { started_by: run.started_by.user }),
@@ -135,7 +136,7 @@ export function readTools(context: ToolContext, token?: McpTokenRow): McpTool[] 
     }),
     mcpTool({
       name: "list_targets",
-      description: "The repos, workspaces, presets and projects that a run can use.",
+      description: "The repos, workspaces, presets, projects and coding agents that a run can use.",
       readOnly: true,
       input: z.strictObject({}),
       call: () => {
@@ -148,6 +149,15 @@ export function readTools(context: ToolContext, token?: McpTokenRow): McpTool[] 
           presets: [...BUILTIN_PRESETS, ...(settings.presets ?? [])].map((p) => ({ id: p.id, name: cleanText(p.name, TEXT_LIMITS.name), review: p.review, ...(p.plan === true ? { plan: true } : {}), ...(p.max_cost_usd === undefined ? {} : { max_cost_usd: p.max_cost_usd }) })),
           // default_preset: what start_run gives a ticket run of the project that names no preset.
           projects: (settings.projects ?? []).map((p) => ({ id: p.id, name: cleanText(p.name, TEXT_LIMITS.name), ...(p.default_preset === undefined ? {} : { default_preset: defaultPresetOf(p, settings.presets).id }) })),
+          // start_run starts no typed task, so it refuses an agent that can do nothing else.
+          agents: AGENT_NAMES.map((id) => ({
+            id,
+            name: AGENT_TITLES[id],
+            ...(id === (settings.default_agent ?? DEFAULT_AGENT) ? { default: true } : {}),
+            ...(EXPERIMENTAL_AGENTS.includes(id) ? { experimental: true } : {}),
+            start_run: agentRefusal(id, { kind: "ticket" }) === null || agentRefusal(id, { kind: "prompt" }) === null,
+            machines_ready: machines.filter((machine) => machine.online && agentProblem(id, machine) === null).length,
+          })),
           machines_online: machines.filter((machine) => machine.online).length,
           ...(token === undefined || token.runs_per_hour === 0
             ? { start_run: "this token only reads" }

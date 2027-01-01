@@ -10,7 +10,7 @@ import type { McpTokenRow } from "../store/mcp-token-tables.ts";
 import { notAllowed, readBody, sendJson } from "./http-helpers.ts";
 
 const INSTRUCTIONS =
-  "BRT runs Claude agents on the person's own machines. These tools read the state of its runs and, with a token that allows it, start new ones. None of them can approve, deliver, merge, stop or answer a run: a person does that in the web page, so give them the link.";
+  "BRT runs coding agents, Claude by default, on the person's own machines. These tools read the state of its runs and, with a token that allows it, start new ones. None of them can approve, deliver, merge, stop or answer a run: a person does that in the web page, so give them the link.";
 
 // The one route of an MCP token. The caller has checked Host and Origin.
 export async function handleMcp(orchestrator: Orchestrator, auth: Auth, req: IncomingMessage, res: ServerResponse): Promise<void> {

@@ -64,6 +64,11 @@ import {
   changeRequestWords,
   type Command,
   type CommandType,
+  AGENT_TITLES,
+  DEFAULT_AGENT,
+  agentForRun,
+  agentRefusal,
+  type MachineAgent,
   type CreateRunRequest,
   type EnrolMachineRequest,
   type AnswerDecisionsRequest,
@@ -130,6 +135,7 @@ import { onlyShown,
   checkAutomaticDelivery,
   failStep,
   retryId,
+  agentField,
   startCommand,
   stepMerge,
   stepPipeline,
@@ -334,6 +340,7 @@ type Live = {
   capabilities: string[];
   runner_version: string;
   claude_code_version?: string;
+  agents?: MachineAgent[];
   sandbox?: Hello["sandbox"];
   workspace?: string;
   workspace_repos?: string[];
@@ -428,6 +435,15 @@ export type OrchestratorOptions = {
   // The web UI needs the login (BRT_AUTH is not off). Absent: it does not, so every automatic delivery entry is off.
   loginRequired?: boolean;
 };
+
+// Why no session of this agent can start on the machine, or null. An agent that is listed and not ready is for the runner
+// to refuse: it may have begun with the command before the connection dropped. A runner that does not list the agent
+// would ignore the field and start Claude.
+function lostAgent(live: Live | undefined, command: Command): string | null {
+  if (command.type !== "run.start" && command.type !== "session.start") return null;
+  const agent = command.agent ?? DEFAULT_AGENT;
+  return agent === DEFAULT_AGENT || live?.agents?.some((one) => one.name === agent) === true ? null : `its runner has no ${AGENT_TITLES[agent]}`;
+}
 
 // Why a machine's live connection cannot take a run.start with `workspace`, a read-only prompt run.start or the
 // run.start of a follow-up run, or null.
@@ -708,6 +724,7 @@ export class Orchestrator {
       active_runs: live?.conn != null ? live.active_runs : [],
     };
     if (live?.claude_code_version !== undefined) machine.claude_code_version = live.claude_code_version;
+    if (live?.agents !== undefined) machine.agents = live.agents;
     if (live?.sandbox !== undefined) machine.sandbox = live.sandbox;
     if (live?.workspace !== undefined) machine.workspace = live.workspace;
     if (live?.workspace_repos !== undefined) machine.workspace_repos = live.workspace_repos;
@@ -942,6 +959,7 @@ export class Orchestrator {
       spools: new Map((hello.spools ?? []).map((spool) => [spool.run_id, spool])),
     };
     if (hello.claude_code_version !== undefined) live.claude_code_version = hello.claude_code_version;
+    if (hello.agents !== undefined) live.agents = hello.agents;
     if (hello.instance !== undefined) live.instance = hello.instance;
     if (hello.sandbox !== undefined) live.sandbox = hello.sandbox;
     if (hello.workspace !== undefined) live.workspace = hello.workspace;
@@ -1894,6 +1912,8 @@ export class Orchestrator {
 
   // Decided when the command is sent: the runner that connected again may be another version.
   #withMemoryTools(command: Command, capabilities: readonly string[]): Command {
+    // The tools are a part of the Claude sessions of the runner; the note would name tools that another agent does not have.
+    if (command.type === "session.start" && (command.agent ?? DEFAULT_AGENT) !== DEFAULT_AGENT) return command;
     // The planning session has no tool beyond reading.
     if (command.type !== "session.start" || command.plan === true || !capabilities.includes(MEMORY)) return command;
     const run = this.store.getRun(command.run_id);
@@ -2009,8 +2029,14 @@ export class Orchestrator {
     for (const event of step.events) if (event.type === "memory.served") this.#logServed(run, event);
     if (next !== run && JSON.stringify(next) !== JSON.stringify(run)) this.#broadcastRun(next);
     const machineId = next.machine_id;
+    let refused: { out: (typeof step.commands)[number]; refusal: string } | undefined;
     if (machineId !== null) {
       for (const out of step.commands) {
+        const refusal = this.#agentRefusal(machineId, out.command);
+        if (refusal !== null) {
+          refused = { out, refusal };
+          continue;
+        }
         try {
           this.#sendCommand(machineId, out.command, { id: out.id, engine: true, timeoutMs: out.command.type === "run.start" ? null : undefined });
         } catch (error) {
@@ -2026,6 +2052,20 @@ export class Orchestrator {
       this.#notifyChange(next, change.reason ?? next.attention_reason);
       this.#schedule();
     }
+    if (refused !== undefined && machineId !== null) this.#refuseAgent(next, machineId, refused.out.command, refused.out.id, refused.refusal);
+  }
+
+  // Why the connected machine must not get this command, or null. Offline: it is asked again at the reconnect.
+  #agentRefusal(machineId: string, command: Command): string | null {
+    const live = this.#live.get(machineId);
+    if (live?.conn == null || (command.type !== "run.start" && command.type !== "session.start")) return null;
+    const unknown = this.store.unknownAgent(command.run_id);
+    return unknown === undefined ? lostAgent(live, command) : `this server does not know the agent ${JSON.stringify(unknown)} of the run; upgrade the server`;
+  }
+
+  #refuseAgent(run: Run, machineId: string, command: Command, id: string | undefined, refusal: string): void {
+    if (command.type === "run.start") this.#refusedStart(this.store.getRun(run.id) ?? run, machineId, refusal);
+    else this.#apply(run.id, { kind: "command_result", command: command.type, ...(id === undefined ? {} : { command_id: id }), ok: false, error: `machine ${machineId}: ${refusal}` });
   }
 
   // The server records the failure itself when no runner will: the delivered run then shows why it has no comment.
@@ -2136,6 +2176,11 @@ export class Orchestrator {
     const instance = this.#live.get(machineId)?.instance;
     if (instance !== undefined && this.#answered.get(pending.id) === instance) return;
     if (this.#pending.get(pending.id)?.conn === conn) return;
+    const noAgent = this.#agentRefusal(machineId, pending.command);
+    if (noAgent !== null) {
+      this.#refuseAgent(run, machineId, pending.command, pending.id, noAgent);
+      return;
+    }
     const refusal = startRefusal(this.#live.get(machineId), pending.command, run);
     if (refusal !== null) {
       this.#refusedStart(run, machineId, refusal);
@@ -2171,7 +2216,7 @@ export class Orchestrator {
     const request = this.store.getRunRequest(run.id);
     if (request?.kind !== "prompt") return;
     const command = this.#promptStart(run, request);
-    const refusal = startRefusal(this.#live.get(machineId), command, run);
+    const refusal = this.#agentRefusal(machineId, command) ?? startRefusal(this.#live.get(machineId), command, run);
     if (refusal !== null) {
       this.#refusedStart(run, machineId, refusal);
       return;
@@ -2184,7 +2229,7 @@ export class Orchestrator {
   }
 
   #promptStart(run: Run, request: Extract<CreateRunRequest, { kind: "prompt" }>): Command {
-    const command: Command = { type: "run.start", kind: "prompt", run_id: run.id, repo: run.repo, prompt: request.prompt, limits: request.limits };
+    const command: Command = { type: "run.start", kind: "prompt", run_id: run.id, repo: run.repo, prompt: request.prompt, limits: request.limits, ...agentField(run) };
     if (request.model !== undefined) command.model = request.model;
     if (request.mode === "verify") command.read_only = true;
     return command;
@@ -2281,6 +2326,10 @@ export class Orchestrator {
       if (record === undefined) throw new HttpError(409, `machine ${request.machine_id} is not enrolled`);
       if (!record.enabled) throw new HttpError(409, `machine ${request.machine_id} is disabled`);
     }
+    const shape = { kind: request.kind, typed: request.kind === "ticket" && request.task !== undefined, mode: request.mode };
+    const agent = agentForRun(request.agent, this.#settings.default_agent, shape);
+    const noAgent = agentRefusal(agent, shape);
+    if (noAgent !== null) throw new HttpError(400, noAgent);
     const followed = request.kind === "ticket" && request.follow_up_of !== undefined ? this.#followedRun(request, request.follow_up_of) : undefined;
     const now = new Date().toISOString();
     const run: Run = {
@@ -2327,7 +2376,9 @@ export class Orchestrator {
     if (by !== undefined) run.started_by = by;
     if (who.through !== undefined) run.started_through = who.through;
     if (who.schedule !== undefined) run.schedule = who.schedule;
-    const model = request.model ?? preset?.model;
+    if (agent !== DEFAULT_AGENT) run.agent = agent;
+    // The model of a preset is a model of Claude.
+    const model = request.model ?? (agent === DEFAULT_AGENT ? preset?.model : undefined);
     if (model !== undefined) run.model = model;
     const through = who.schedule !== undefined ? [`by schedule ${who.schedule.id}`] : who.through === "mcp" ? [`through MCP token ${"login" in who.actor ? who.actor.login : ""}`] : [];
     this.#logged(who, "run.start", run.id, [run.kind, ...through], () =>
@@ -2394,6 +2445,7 @@ export class Orchestrator {
     const repoLoad = new Map<string, number>();
     const blind: BlindRun[] = [];
     const queued: QueuedRun[] = [];
+    const foreign = new Map<string, string>();
     const runs = new Map<string, Run>();
     const all = this.store.listRuns();
     const projects = this.#settings.projects;
@@ -2413,6 +2465,11 @@ export class Orchestrator {
         }
       } else if (run.state === "queued") {
         runs.set(run.id, run);
+        const unknown = this.store.unknownAgent(run.id);
+        if (unknown !== undefined) {
+          foreign.set(run.id, `this server does not know the agent ${JSON.stringify(unknown)} of the run; upgrade the server`);
+          continue;
+        }
         queued.push({
           id: run.id,
           kind: run.kind,
@@ -2423,6 +2480,7 @@ export class Orchestrator {
           ...(run.mode !== undefined ? { mode: run.mode } : {}),
           ...(run.follow_up_of !== undefined ? { follow_up: true } : {}),
           ...(run.plan === true ? { plan: true } : {}),
+          ...agentField(run),
           repo: run.repo,
           labels: run.labels,
           pinned: this.#pinnedTo(run),
@@ -2433,7 +2491,7 @@ export class Orchestrator {
         });
       }
     }
-    if (queued.length === 0) return;
+    if (queued.length === 0 && foreign.size === 0) return;
     const machines: SchedulerMachine[] = this.store.listMachines().map((record) => {
       const live = this.#live.get(record.id);
       return {
@@ -2447,6 +2505,7 @@ export class Orchestrator {
         slot_limit: record.slot_limit,
         capabilities: live?.capabilities ?? [],
         ...(live?.workspace !== undefined ? { workspace: live.workspace } : {}),
+        ...(live?.agents !== undefined ? { agents: live.agents } : {}),
       };
     });
     for (const machine of machines) {
@@ -2462,7 +2521,7 @@ export class Orchestrator {
     };
     const plan = planRuns(queued, machines, load, { limits: this.#settings.repo_limits, load: repoLoad }, blind, projectLimits);
 
-    for (const [runId, reason] of plan.reasons) {
+    for (const [runId, reason] of [...plan.reasons, ...foreign]) {
       const run = runs.get(runId);
       if (run === undefined || run.queued_reason === reason) continue;
       const next = { ...run, queued_reason: reason };

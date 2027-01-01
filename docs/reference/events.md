@@ -14,7 +14,7 @@ Every event travels in an envelope:
 | `origin` | `runner` or `orchestrator`. |
 | `machine_id` | The machine of the run, or null. |
 | `run_id` | The run. |
-| `session_id` | The Claude Code session, or null. |
+| `session_id` | The session of the coding agent, or null. |
 | `agent_id` | The subagent, or null for the main agent of the session (or no agent). |
 | `run_kind` | `prompt`, `ticket` or `terminal`. Absent in events stored before it existed. |
 | `seq` | Counts from 0 per `(run_id, origin)`. The receiver drops duplicates by it after a replay. |
@@ -27,7 +27,7 @@ The API and the feed wrap stored events as `{ cursor, envelope }`. The cursor is
 
 | Type | Meaning |
 |---|---|
-| `session.started` | A Claude Code session started: model, folder, permission mode, Claude Code version, and for ticket runs the stage it works for and whether it is read-only (review). |
+| `session.started` | A session started: model, folder, permission mode, Claude Code version, `agent` and `agent_version` when the coding agent is not Claude, and for ticket runs the stage it works for and whether it is read-only (review). |
 | `message.user` | A message to the session, from a human or from the orchestrator. In a ticket run the server replaces the content of each MEMORY DATA block by one fixed line before it stores the event; see [memory.md](memory.md#storage-and-delete). |
 | `message.assistant` | Text of the assistant. |
 | `tool.started` | A tool call with its name and input. |

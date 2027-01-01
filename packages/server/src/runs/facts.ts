@@ -687,11 +687,15 @@ export function foldFacts(facts: Facts, envelope: EventEnvelope): void {
       }
       break;
     }
-    case "usage.updated":
+    case "usage.updated": {
       if (sid === null) break;
-      facts.usage.set(sid, event.usage);
-      facts.usage_current.add(sid);
+      // An agent can report tokens in a turn and the cost only at its end. What it cost before stays spent.
+      const cost = event.usage.cost_usd_estimate ?? facts.usage.get(sid)?.cost_usd_estimate;
+      facts.usage.set(sid, cost === undefined ? event.usage : { ...event.usage, cost_usd_estimate: cost });
+      // Without a cost the turn is not accounted for yet.
+      if (event.usage.cost_usd_estimate !== undefined || event.usage.incomplete === true) facts.usage_current.add(sid);
       break;
+    }
     case "policy.denied": {
       const denial: Facts["denials"][number] = { name: event.name, reason: event.reason };
       if (facts.stage?.open === true) denial.stage = facts.stage.stage;

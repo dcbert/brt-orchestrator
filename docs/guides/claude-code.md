@@ -42,7 +42,7 @@ A Claude Code session in your terminal can answer "what waits for me in BRT?" an
 |---|---|
 | `list_runs` | Runs, newest first; by state, repo or project. `needs_me` keeps the runs that wait for a person |
 | `get_run` | State, stage, why it waits, gate results, how much the gates checked (`gates_checked`: `all`, `part`, `none`, or `unknown` with an older worker), cost estimate, pull request links, the link to the run page and, when it waits, the link to its Evaluate page |
-| `list_targets` | Repos, workspaces, presets and projects, and what the token may still start |
+| `list_targets` | Repos, workspaces, presets, projects and coding agents (which is the default, how many machines have it ready, and whether `start_run` can use it), and what the token may still start |
 | `start_run` | Only for a token that may start runs, see [Start a run](#start-a-run) |
 
 An answer has facts first. Every text that an agent, a ticket or a worker wrote is under `untrusted_text`, on one line, cut, and without known credential shapes. That includes the address of a pull request, and a repo whose name does not look like a name. Of a very long text only the start is read. There is no transcript and no diff: that text would go into the prompt of your session. Credentials of a shape the server does not know are not found.
@@ -63,7 +63,7 @@ The most one token can start in an hour is therefore runs per hour times the cos
 
 **Plan first.** `start_run` takes `plan: true` for a ticket run: a person then approves [a plan](plan-first.md) before code is written. The run also gets a plan step when the named preset has one, or when the default preset of any project that holds the repo, the workspace or a picked repo has one (a workspace run that picks no repo counts every repo of the workspace). No argument turns it off: not `preset`, not `project`, and `plan: false` is refused. A verify-only run (`mode: "verify"` or the preset `verify`) writes no code, so it never has a plan step. No tool approves a plan or answers its questions. `get_run` and `list_runs` say `plan_waits` while one waits.
 
-`start_run` takes `kind` (`ticket` or `prompt`), `repo` or `workspace` with `picked_repos`, `project`, `ticket_number` or `ticket_key`, `change_type`, `instructions`, `prompt`, `mode`, `verify_gates`, `preset`, `model` and `limits`. `repo` is a name of at most 100 letters, digits, `_ . / -`, and `prompt` at most 20,000 characters. The other fields of the web page are refused, not ignored: the machine, labels, priority, the branch, a follow-up and the start from a local copy.
+`start_run` takes `kind` (`ticket` or `prompt`), `repo` or `workspace` with `picked_repos`, `project`, `ticket_number` or `ticket_key`, `change_type`, `instructions`, `prompt`, `mode`, `verify_gates`, `preset`, `model`, `agent` and `limits`. Without `agent` the run uses the default agent of the settings when that one can do the run, else Claude. Grok Build does only typed tasks, which `start_run` does not start, so `agent: "grok"` is refused for now. `repo` is a name of at most 100 letters, digits, `_ . / -`, and `prompt` at most 20,000 characters. The other fields of the web page are refused, not ignored: the machine, labels, priority, the branch, a follow-up and the start from a local copy.
 
 A server older than this version, on the same database, does not know the mark "through MCP" and would treat such a run as any other. After a rollback, turn automatic delivery off while such runs are open.
 

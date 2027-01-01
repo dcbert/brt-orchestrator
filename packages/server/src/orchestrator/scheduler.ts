@@ -1,4 +1,8 @@
 import {
+  AGENT_TITLES,
+  agentProblem,
+  DEFAULT_AGENT,
+  type AgentName,
   planPlacements,
   effectiveSlots,
   hasAllLabels,
@@ -47,6 +51,8 @@ export type QueuedRun = {
   follow_up?: boolean;
   // A run with a plan step needs a runner with the capability "plan_step".
   plan?: boolean;
+  // Absent: Claude.
+  agent?: AgentName;
   repo: string;
   labels: readonly string[];
   // The machine the run is pinned to, or null when the scheduler chooses.
@@ -76,6 +82,14 @@ const available = isAvailable;
 
 const canRun = hasCapabilities;
 
+const agentOf = (run: QueuedRun): AgentName => run.agent ?? DEFAULT_AGENT;
+
+const hasAgent = (run: QueuedRun, m: SchedulerMachine): boolean => agentProblem(agentOf(run), m) === null;
+
+// `machines`: those that fit but for the agent.
+const agentReason = (run: QueuedRun, machines: readonly SchedulerMachine[], what: string): string =>
+  `no machine with ${what} can use ${AGENT_TITLES[agentOf(run)]}: ${machines.map((m) => `on ${m.id}, ${agentProblem(agentOf(run), m) ?? ""}`).join("; ")}`;
+
 const whatRuns = (run: QueuedRun): string =>
   run.plan === true ? "runs with a plan step (a newer runner)" : run.follow_up === true ? "follow-up runs (a newer runner)" : run.typed === true ? "typed tasks (a newer runner)" : run.kind === "prompt" ? "verify-only prompt runs (a newer runner)" : run.ticket_key === true ? "ticket runs with a ticket key (a Jira worker, BRT_TRACKER=jira)" : "ticket runs";
 
@@ -97,7 +111,9 @@ function workspaceReason(run: QueuedRun, machines: readonly SchedulerMachine[], 
   }
   const labelled = fitting.filter((m) => hasAllLabels(m, run.labels));
   if (labelled.length === 0) return `no machine with the workspace ${run.workspace ?? ""} has the labels ${run.labels.join(", ")}`;
-  return `no machine with the workspace ${run.workspace ?? ""} is free: ${labelled.map((m) => `${m.id} is ${status(m, load.get(m.id) ?? 0)}`).join(", ")}`;
+  const able = labelled.filter((m) => hasAgent(run, m));
+  if (able.length === 0) return agentReason(run, labelled, `the workspace ${run.workspace ?? ""}`);
+  return `no machine with the workspace ${run.workspace ?? ""} is free: ${able.map((m) => `${m.id} is ${status(m, load.get(m.id) ?? 0)}`).join(", ")}`;
 }
 
 // Names the workspace runs that count for a repo limit only because their repos are not known (countsBlind), so the
@@ -127,6 +143,8 @@ function pinnedReason(run: QueuedRun, m: SchedulerMachine | undefined, load: num
   if (!canRun(run, m)) return `machine ${m.id} cannot do ${whatRuns(run)}`;
   const missing = run.labels.filter((label) => !m.labels.includes(label));
   if (missing.length > 0) return `machine ${m.id} does not have the labels ${missing.join(", ")}`;
+  const problem = agentProblem(agentOf(run), m);
+  if (problem !== null) return `machine ${m.id} cannot use ${AGENT_TITLES[agentOf(run)]}: ${problem}`;
   return `machine ${m.id} is ${status(m, load)}`;
 }
 
@@ -138,9 +156,12 @@ function openReason(run: QueuedRun, machines: readonly SchedulerMachine[], load:
   const jira = withRepo.find((m) => needsKey(run, m));
   if (jira !== undefined && !withRepo.some((m) => canRun(run, m))) return `no machine with the repo ${run.repo} reads issue numbers${unreported(machines)}; ${jira.id} is ${NEEDS_KEY}`;
   if (!withRepo.some((m) => canRun(run, m))) return `no machine that can do ${whatRuns(run)} has the repo ${run.repo}`;
-  const fitting = withRepo.filter((m) => canRun(run, m) && hasAllLabels(m, run.labels));
-  if (fitting.length === 0) return `no machine with the repo ${run.repo} has the labels ${run.labels.join(", ")}`;
-  const what = `the repo ${run.repo}${run.labels.length > 0 ? ` and the labels ${run.labels.join(", ")}` : ""}`;
+  const labelled = withRepo.filter((m) => canRun(run, m) && hasAllLabels(m, run.labels));
+  if (labelled.length === 0) return `no machine with the repo ${run.repo} has the labels ${run.labels.join(", ")}`;
+  const target = `the repo ${run.repo}${run.labels.length > 0 ? ` and the labels ${run.labels.join(", ")}` : ""}`;
+  const fitting = labelled.filter((m) => hasAgent(run, m));
+  if (fitting.length === 0) return agentReason(run, labelled, target);
+  const what = agentOf(run) === DEFAULT_AGENT ? target : `${target} and ${AGENT_TITLES[agentOf(run)]}`;
   const [only] = fitting;
   if (fitting.length === 1 && only !== undefined) return `machine ${only.id} is ${status(only, load.get(only.id) ?? 0)}`;
   const up = fitting.filter(available);

@@ -1,4 +1,6 @@
 import {
+  type AgentName,
+  DEFAULT_AGENT,
   PLAN_APPROVED_LINE,
   DECISION_VERSION,
   redactTokens,
@@ -532,6 +534,7 @@ export function startCommand(run: Run, facts: StartFacts): OutCommand & { id: st
   if (run.task !== undefined) command.task = run.task;
   else command.ticket = run.ticket;
   if (run.model !== undefined) command.model = run.model;
+  Object.assign(command, agentField(run));
   if (run.change_type !== undefined) command.change_type = run.change_type;
   if (run.workspace !== undefined) command.workspace = run.workspace;
   if (run.workspace !== undefined && run.picked_repos !== undefined) command.picked_repos = run.picked_repos;
@@ -564,8 +567,11 @@ const gatesCommand = (run: Run, round: number): Pending & OutCommand => ({
   command: { type: "gates.run", run_id: run.id, round },
 });
 
+// For a run.start or a session.start.
+export const agentField = (run: Run): { agent?: AgentName } => (run.agent === undefined || run.agent === DEFAULT_AGENT ? {} : { agent: run.agent });
+
 function sessionStart(run: Run, id: string, stage: Stage, prompt: string, readOnly: boolean, model = run.model): Pending {
-  const command: Command = { type: "session.start", run_id: run.id, stage, prompt, read_only: readOnly, limits: run.limits ?? {} };
+  const command: Command = { type: "session.start", run_id: run.id, stage, prompt, read_only: readOnly, limits: run.limits ?? {}, ...agentField(run) };
   if (model !== undefined) command.model = model;
   return { id, command };
 }
@@ -683,7 +689,9 @@ function reviewStart(run: Run, facts: Facts, review: number, ctx: PipelineContex
   const memory = memoryFor(run, facts, ctx, resend, "review", review, issue);
   const preset = runPreset(run);
   const prompt = reviewPrompt({ issue, baseSha: base, instructions: run.instructions, requests: facts.person_requests, repos: reviewRepos(facts), memory: memory.block, preset: preset.review_instructions, plan: approvedPlan(run, facts) });
-  return { ...sessionStart(run, id, "review", prompt, true, preset.review_model), events: memory.events };
+  // The models of a preset are models of Claude.
+  const model = agentField(run).agent === undefined ? preset.review_model : undefined;
+  return { ...sessionStart(run, id, "review", prompt, true, model), events: memory.events };
 }
 
 // A new implement session gets the notes the first implement session was served, those still active, and records nothing.

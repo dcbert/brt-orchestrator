@@ -32,6 +32,7 @@ A new run is `queued` without a machine. The scheduler takes the queued runs by 
 - has the repo, or the workspace and all its picked repos,
 - has every label of the run,
 - says the [capabilities](protocol.md#capabilities) that this kind of run needs,
+- has the coding agent of the run, ready to start (each runner lists its agents when it connects; an older one has Claude only),
 - has a free slot.
 
 When several machines fit, the one with the lowest share of used slots wins. A run that cannot be placed holds back nobody: later runs that fit go first. A run that a person pinned to a machine waits for that machine. The reason why a run waits is in `queued_reason`.

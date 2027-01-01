@@ -1,4 +1,4 @@
-import { ChangeType, CreateRunRequest, PRESET_LIMITS, PROJECT_LIMITS, PickedRepos, RunMode, SETTINGS_LIMITS, TicketKey, WorkspaceName, findPreset, VERIFY_PRESET, defaultPresetOf, projectsHolding, type Run } from "@brt/protocol";
+import { AgentName, ChangeType, CreateRunRequest, PRESET_LIMITS, PROJECT_LIMITS, PickedRepos, RunMode, SETTINGS_LIMITS, TicketKey, WorkspaceName, findPreset, VERIFY_PRESET, defaultPresetOf, projectsHolding, type Run } from "@brt/protocol";
 import { z } from "zod";
 import { BY_SERVER, type AccessWho } from "../access/access-log.ts";
 import { mcpTokenRow } from "../access/mcp-tokens.ts";
@@ -29,6 +29,7 @@ const StartRunInput = z.strictObject(
     verify_gates: z.literal(true).optional(),
     preset: z.string().max(PRESET_LIMITS.name).optional().describe("A preset id of list_targets. Left out: the default preset of the project"),
     model: z.string().max(100).optional(),
+    agent: AgentName.optional().describe("An agent id of list_targets. Left out: the default agent when it can do this run, else claude. An agent that cannot do this kind of run is refused"),
     plan: z.literal(true, { error: "plan can only be true: MCP cannot turn off a plan step" }).optional().describe("Ticket runs: a person approves a plan in the web page before any code is written"),
     limits: z.strictObject({ max_cost_usd: z.number().positive().optional(), max_turns: z.number().int().positive().optional(), max_wall_ms: z.number().int().positive().optional() }).optional(),
   },
@@ -93,6 +94,7 @@ export function startTool(context: ToolContext, token: string, row: McpTokenRow)
         link: runLink(base, run.id),
         ...(run.kind === "ticket" ? { evaluate_link: evaluateLink(base, run.id) } : {}),
         ...(run.preset === undefined ? {} : { preset: run.preset.id }),
+        ...(run.agent === undefined ? {} : { agent: run.agent }),
         ...(run.plan === true ? { plan: true } : {}),
         cost_limit_usd: cost,
         runs_left_this_hour: Math.max(0, row.runs_per_hour - orchestrator.store.mcpStartsInLastHour(row.id)),
