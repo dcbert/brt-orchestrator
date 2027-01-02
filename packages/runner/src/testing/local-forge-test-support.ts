@@ -178,7 +178,16 @@ const person = (act, project) => {
 
 if (args[0] === "person") process.exit(person(args[1], args[2]) ? 0 : 1);
 appendFileSync(dir + "/calls", command + "\n");
-while (existsSync(dir + "/hold") && readFileSync(dir + "/hold", "utf8") === command) {
+// release() can delete the file at any moment, so there is no separate check that it exists.
+const holds = () => {
+  try {
+    return readFileSync(dir + "/hold", "utf8") === command;
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+};
+while (holds()) {
   writeFileSync(dir + "/held", "");
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
 }
