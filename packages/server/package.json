@@ -1,6 +1,6 @@
 {
   "name": "@brt/server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -13,7 +13,7 @@
     "start": "node src/main.ts"
   },
   "dependencies": {
-    "@brt/protocol": "^0.1.0",
+    "@brt/protocol": "^0.2.0",
     "ws": "^8.23.2",
     "zod": "^4.6.7"
   }

@@ -12,7 +12,7 @@ Write what you did, what happened, what you expected, and the version and commit
 
 BRT Orchestrator is a beta, and one person maintains it. There is no promise about the time of an answer or of a fix.
 
-The version is 0.1.0. A fix goes into `main`.
+The version is 0.2.0. A fix goes into `main`.
 
 ## What is known
 

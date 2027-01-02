@@ -41,7 +41,7 @@ BRT Orchestrator (short: BRT) makes this work smaller. It does not remove it. Yo
 **What we do not promise**
 
 - **Correct code.** Passing tests prove only what the tests test. A repo without checks is not tested at all, and BRT says so.
-- **Stability.** This is a beta, version 0.1.0. An upgrade can need manual steps.
+- **Stability.** This is a beta, version 0.2.0. An upgrade can need manual steps.
 - **Safe automatic delivery.** It is experimental and off by default: BRT only records what it would have done. Switched on, it merges without a person.
 - **Complete isolation.** The [security page](docs/reference/security.md) lists open points. For example, the server trusts what a worker reports, and code under test can reach the public internet.
 - **Other systems.** BRT is made for Linux on amd64. Docker Desktop on a Mac with Apple Silicon and on Windows 11 is experimental: [what was tried](docs/guides/docker.md#docker-desktop-on-a-mac-or-on-windows).

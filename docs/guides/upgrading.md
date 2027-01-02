@@ -1,6 +1,6 @@
 # Upgrade
 
-The first version with a number is 0.1.0. A new install has nothing to do here. The sections after [Steps](#steps) are for an install from the time before 0.1.0; what a later version needs will stand above them.
+The first version with a number is 0.1.0. A new install has nothing to do here. From 0.1.0 to 0.2.0 only the [steps](#steps) are needed. The sections after [Steps](#steps) are for an install from the time before 0.1.0; what a later version needs will stand above them.
 
 Upgrade the orchestrator first, then the runners. A newer server can send a command that an older runner does not know, such as `pr.status`. The old runner drops it and writes this line to its log for each command:
 

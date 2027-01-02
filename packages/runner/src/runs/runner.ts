@@ -51,7 +51,7 @@ import { sweepKept } from "../delivery/kept-files.ts";
 import { SESSION_HOME_DIR, makeSessionHome, removeSessionHomes, type SessionHomeLimits } from "../sandbox/session-home.ts";
 import { sessionCleanup } from "./session-cleanup.ts";
 
-export const RUNNER_VERSION = "0.1.0";
+export const RUNNER_VERSION = "0.2.0";
 export const RETENTION_SWEEP_MS = 60 * 60_000;
 const SHUTDOWN_WAIT_MS = 5_000;
 // For a session of another agent, when the runner ends. Its sandbox ends with the runner in any case.
