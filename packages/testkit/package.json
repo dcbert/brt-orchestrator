@@ -1,6 +1,6 @@
 {
   "name": "@brt/testkit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -10,6 +10,6 @@
     "./sources": "./src/sources.ts"
   },
   "dependencies": {
-    "@brt/protocol": "^0.1.0"
+    "@brt/protocol": "^0.2.0"
   }
 }

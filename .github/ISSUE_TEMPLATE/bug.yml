@@ -24,7 +24,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: For example 0.1.0, and the commit of your checkout, from `git rev-parse --short HEAD`.
+      description: For example 0.2.0, and the commit of your checkout, from `git rev-parse --short HEAD`.
   - type: input
     id: setup
     attributes:

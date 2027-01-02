@@ -4,10 +4,24 @@ The changes that a person who uses or operates BRT notices, the newest first.
 
 **Before every upgrade:** [make a backup](guides/docker.md#back-up-the-database).
 
-## After 0.1.0
+## 0.2.0 (beta), 2 January 2027
+
+You can now choose the coding agent of a run. Without a change of your settings BRT works with Claude only, as before.
+
+**You may have to do something**
+
+- Update the server first, then the workers: [Upgrade](guides/upgrading.md#steps). Nothing else is needed.
+- Before you go back to 0.1.0, finish or stop the runs with another agent. The older server would start the ones in the queue with Claude: [Upgrade](guides/upgrading.md).
+
+**New**
 
 - **A second coding agent, experimental.** A worker can have Grok Build next to Claude, for [typed tasks](guides/typed-task.md). You choose the agent for each run or set a default. You have to add it yourself and log in with your own account at xAI; without that nothing changes: [Other coding agents](guides/coding-agents.md).
 - **opencode, experimental too.** It does the same kind of runs as Grok Build with a model of your choice: a server on your own network or a hosted service. You set its address, model and prices for the worker: [opencode](guides/coding-agents.md#opencode).
+- **Docker Desktop, experimental.** BRT was tried on a Mac with Apple Silicon and on Windows 11, and the host check no longer stops there: [what was tried](guides/docker.md#docker-desktop-on-a-mac-or-on-windows).
+
+**Better**
+
+- A worker in Docker has 30 seconds to stop, not 10, so it can end its sessions and save their state first.
 
 ## 0.1.0 (beta), 31 December 2026
 

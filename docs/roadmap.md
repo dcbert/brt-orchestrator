@@ -1,6 +1,6 @@
 # Roadmap
 
-What we want to build after version 0.1.0. **This is a direction, not a promise:** there are no dates, and the order can change with what users report. What BRT cannot do today is in [Is BRT for you?](is-brt-for-you.md).
+What we want to build after version 0.2.0. **This is a direction, not a promise:** there are no dates, and the order can change with what users report. What BRT cannot do today is in [Is BRT for you?](is-brt-for-you.md).
 
 ## Next
 
