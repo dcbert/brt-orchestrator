@@ -23,6 +23,8 @@ const SessionStarted = z.object({
   // Free text, because a newer runner can have an agent that this reader does not know, and the event must be stored.
   agent: z.string().min(1).max(40).optional(),
   agent_version: z.string().optional(),
+  // true: the owner of the worker said that the model of this session costs nothing.
+  free_model: z.boolean().optional(),
   // The stage this session works for. Absent in prompt runs.
   stage: Stage.optional(),
   // true: the session cannot write files (review).

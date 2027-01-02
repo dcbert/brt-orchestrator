@@ -10,7 +10,7 @@ One web page to start work, to see every run and every agent live, and to give o
 
 The time of a person is the most expensive part. So a run works alone as long as it can, and programs with a clear answer, called gates, say whether the change is good enough to be looked at.
 
-BRT drives Claude Code. For typed tasks it can also use Grok Build, which is experimental: see [Other coding agents](architecture/coding-agents.md).
+BRT drives Claude Code. For typed tasks it can also use Grok Build and opencode, which are experimental: see [Other coding agents](architecture/coding-agents.md).
 
 ## Words
 
@@ -199,7 +199,7 @@ Each change of BRT keeps these rules. The full text for contributors is in [AGEN
 |---|---|
 | [Protocol](architecture/protocol.md) | Frames, events, commands, versions, lost connections |
 | [Claude Code sessions](architecture/sessions.md) | How sessions start, stop, go on and count cost |
-| [Other coding agents](architecture/coding-agents.md) | How Grok Build runs, and how to add an agent |
+| [Other coding agents](architecture/coding-agents.md) | How Grok Build and opencode run, and how to add an agent |
 | [Machines and the queue](architecture/fleet.md) | Enrolment, placement, limits, preflight, restarts |
 | [Pipeline of a ticket run](architecture/run-pipeline.md) | Stages, verdict, evaluation, delivery, plan, cost limit |
 | [What the server knows](architecture/trust.md) | Which claim of a runner is used for what |

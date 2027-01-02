@@ -24,6 +24,7 @@ export function unreported(max: number, facts: Facts): number {
   if (facts.workspace?.repos !== undefined) return 0;
   let sum = 0;
   for (const sid of facts.session_others.keys()) {
+    if (facts.free_sessions.has(sid)) continue;
     const usage = facts.usage.get(sid);
     // unpriced: the agent said its tokens and never a cost.
     // closeTurns marks a session that ended in a turn without its report; one that never got a prompt cost nothing.

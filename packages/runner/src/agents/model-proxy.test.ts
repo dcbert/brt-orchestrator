@@ -259,6 +259,97 @@ describe("the login proxy", () => {
     expect(proxy.use()).toEqual({ requests: 3, counted: 2, open: 0, input_tokens: 101, output_tokens: 8, cost_usd: 0.6, dearest_usd: 0.5 });
   });
 
+  describe("with chat completions", () => {
+    const PATH = "/v1/chat/completions";
+    const usage = { prompt_tokens: 1000, completion_tokens: 100, prompt_tokens_details: { cached_tokens: 400 } };
+    const chat = (over: Partial<ModelProxyOptions> = {}, login: Partial<AgentLogin> = {}) =>
+      start({ allow: [`POST ${PATH}`], model: { request: `POST ${PATH}`, max: 100 }, probe: undefined as never, chat: { model: "m1", prices: { input: 100, cached: 10, output: 1000 } }, ...over }, login);
+    const ask = (body: object = {}) => send("POST", PATH, {}, JSON.stringify({ model: "m1", stream: true, messages: [], ...body }));
+    const stream = (...events: object[]): RequestListener => (_req, res) => void res.end(`${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")}data: [DONE]\n\n`);
+    // 600 new, 400 cached and 100 written tokens at these prices.
+    const USD = 0.06 + 0.004 + 0.1;
+
+    it("sends only the model of the worker on, and computes the cost of each answer until the limit", async () => {
+      await chat({ max_cost_usd: 0.3 });
+      onRequest = stream({ choices: [], usage: null }, { choices: [], usage });
+      expect((await ask({ model: "dear" })).status).toBe(400);
+      expect(seen).toHaveLength(0);
+      expect((await ask({ service_tier: "priority" })).text).toContain("[DONE]");
+      expect(JSON.parse(seen[0]?.body ?? "")).toEqual({ model: "m1", stream: true, messages: [], stream_options: { include_usage: true } });
+      expect((await ask()).status).toBe(200);
+      expect((await ask()).status).toBe(400);
+      expect(proxy.over()).toBe("spent");
+      const use = proxy.use();
+      expect(use).toMatchObject({ requests: 2, counted: 2, input_tokens: 2000, cached_tokens: 800, output_tokens: 200, computed: true });
+      expect(use.cost_usd).toBeCloseTo(2 * USD, 10);
+    });
+
+    it("counts an answer without a usage as one whose cost is not known, but not when the model is free", async () => {
+      await chat({ max_cost_usd: 1 });
+      onRequest = stream({ choices: [] });
+      for (let i = 0; i < 4; i += 1) await ask();
+      expect((await ask()).status).toBe(400);
+      expect(proxy.over()).toBe("unknown");
+      expect(proxy.use()).toMatchObject({ requests: 4, counted: 0 });
+      await proxy.close();
+      await chat({ max_cost_usd: 1, chat: { model: "m1", prices: "free" } });
+      for (let i = 0; i < 6; i += 1) expect((await ask()).status).toBe(200);
+      expect(proxy.use()).toMatchObject({ requests: 6, counted: 6, cost_usd: 0 });
+      onRequest = stream({ usage });
+      await ask();
+      expect(proxy.use()).toMatchObject({ requests: 7, counted: 7, input_tokens: 1000, cost_usd: 0 });
+    });
+
+    it("ends the request to a free model when the client is gone, and reads the answer of one that costs money to its end", async () => {
+      for (const free of [true, false]) {
+        await proxy?.close();
+        await chat(free ? { chat: { model: "m1", prices: "free" } } : {});
+        let gone = false;
+        let finish = () => {};
+        onRequest = (_req, res) => {
+          res.once("close", () => (gone = !res.writableFinished));
+          res.write("data: {}\n\n");
+          finish = () => void res.end(`data: ${JSON.stringify({ usage })}\n\n`);
+        };
+        await new Promise<void>((resolve) => {
+          const req = request({ socketPath: socket, method: "POST", path: PATH, headers: { authorization: `Bearer ${TOKEN}` } }, (res) => {
+            res.on("error", () => undefined).once("data", () => resolve(void req.destroy()));
+          });
+          req.on("error", () => undefined).end(JSON.stringify({ model: "m1", messages: [] }));
+        });
+        if (free) await expect.poll(() => gone).toBe(true);
+        else {
+          finish();
+          await expect.poll(() => proxy.use().counted).toBe(1);
+        }
+        expect(proxy.use()).toMatchObject({ requests: 1, counted: 1, open: free ? expect.any(Number) : 0 });
+      }
+    });
+
+    it("sends no login when the service has none, takes each 401 for a login that is refused, and is silent about known headers", async () => {
+      await chat({ headers: { pass: ["accept"], fixed: {}, user: [], known: ["x-known"] } }, { current: async () => good(""), refused: async () => ({ problem: "set a key" }) });
+      onRequest = (_req, res) => void res.writeHead(401).end();
+      const answer = await send("POST", PATH, { "x-known": "1", "x-other": "1" }, JSON.stringify({ model: "m1", messages: [] }));
+      expect(answer.status).toBe(401);
+      expect(answer.text).toContain("set a key");
+      expect(proxy.problem()).toBe("set a key");
+      expect(seen[0]?.headers).not.toHaveProperty("authorization");
+      expect(logs).toEqual([expect.stringContaining("x-other")]);
+    });
+
+    it("gives up after five failures in a row, since opencode would ask without an end", async () => {
+      await chat();
+      onRequest = (_req, res) => void res.writeHead(503).end("busy");
+      const all = [];
+      for (let i = 0; i < 4; i += 1) all.push((await ask()).status);
+      onRequest = stream({ usage });
+      all.push((await ask()).status);
+      onRequest = (req) => void req.socket.destroy();
+      for (let i = 0; i < 5; i += 1) all.push((await ask()).status);
+      expect(all).toEqual([503, 503, 503, 503, 200, 502, 502, 502, 502, 400]);
+    });
+  });
+
   it("does not take a 401 for the end of the login when the host accepts the login in a request of its own", async () => {
     const asked: string[] = [];
     await start({}, { refused: async (key) => (asked.push(key), { problem: "log in again" }) });
@@ -295,6 +386,19 @@ describe("the login proxy", () => {
     expect(String(await new Promise((resolve) => answer.once("data", resolve)))).toBe("data: 1\n\n");
     answer.destroy();
     await expect.poll(() => gone).toBe(true);
+  });
+
+  it("takes the key out of an error text of the host, also when it is long", async () => {
+    await start();
+    onRequest = (_req, res) => void res.writeHead(400, { "x-note": KEY, "content-type": "text/plain" }).end(`no: Bearer ${KEY}, ü`);
+    const answer = await send("POST", "/v1/responses", {}, "x");
+    expect(answer).toMatchObject({ status: 400, text: "no: Bearer [the key], ü", headers: { "content-type": "text/plain" } });
+    expect(answer.headers).not.toHaveProperty("x-note");
+    onRequest = (_req, res) => void res.writeHead(500).end(`${"x".repeat(64 * 1024 - 20)}${KEY}${"y".repeat(1e6)}`);
+    const long = await send("POST", "/v1/responses", {}, "x");
+    expect(long.status).toBe(500);
+    expect(long.text).not.toContain("real-");
+    expect(long.text.length).toBeGreaterThan(60_000);
   });
 
   it("does not follow or pass on a redirect", async () => {

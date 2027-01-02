@@ -32,7 +32,7 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 // A Grok Build of the person who runs the tests would add a question to the setup step.
-const ownPath = (process.env.PATH ?? "/usr/bin:/bin").split(delimiter).filter((dir) => !existsSync(join(dir, "grok"))).join(delimiter);
+const ownPath = (process.env.PATH ?? "/usr/bin:/bin").split(delimiter).filter((dir) => !["grok", "opencode"].some((name) => existsSync(join(dir, name)))).join(delimiter);
 
 const runScript = (script: string, args: string[], input = "", env: Record<string, string> = {}) =>
   spawnSync("bash", [join(app, "deploy", script), ...args], {
@@ -109,6 +109,16 @@ describe("worker-agents.sh", () => {
     expect(statSync(join(root, "agents/grok")).mode & 0o777).toBe(0o755);
   });
 
+  it.each([["x86_64", "x64", "da3079ad0a80fa2c4c751ac5a14e1d6f7877f2529cbc417a039fe563e7171c60"], ["aarch64", "arm64", "15ed34ebf68256a86b808ccbd99d32e9ab654186487c06d8199acb662edb498a"]])("installs the pinned opencode for %s out of its archive", (cpu, name, sum) => {
+    const script = join(app, "deploy/worker-agents.sh");
+    writeFileSync(script, readFileSync(script, "utf8").replace(sum, HELLO));
+    fake("tar", 'while [[ "$1" != -C ]]; do shift; done; printf program >"$2/opencode"');
+    expect(install(["claude", "opencode"], cpu)).toMatchObject({ status: 0, stderr: "" });
+    expect(asked()).toEqual([expect.stringMatching(new RegExp(`^https://github\\.com/anomalyco/opencode/releases/download/v\\d+\\.\\d+\\.\\d+/opencode-linux-${name}\\.tar\\.gz$`))]);
+    expect(installed()).toEqual(["opencode"]);
+    expect(statSync(join(root, "agents/opencode")).mode & 0o777).toBe(0o755);
+  });
+
   it("installs no program with another checksum", () => {
     const out = install(["claude,grok"]);
     expect(out.status).toBe(1);
@@ -119,7 +129,7 @@ describe("worker-agents.sh", () => {
   it("stops at an unknown name or processor", () => {
     const out = install(["grok", "gork"]);
     expect(out.status).toBe(1);
-    expect(out.stderr).toContain('BRT_AGENTS: "gork" is not known; use claude grok.');
+    expect(out.stderr).toContain('BRT_AGENTS: "gork" is not known; use claude grok opencode.');
     expect(install(["grok"], "riscv64").stderr).toContain("there is no Grok Build for riscv64");
     expect(asked()).toEqual([]);
   });
@@ -329,6 +339,25 @@ esac`,
       expect(out.status).toBe(1);
       expect(out.stdout).toMatch(/Still missing:\n {2}Grok Build login\n/);
     });
+  });
+
+  it("stores the key of opencode once, in a file that only the worker reads, and never shows it", () => {
+    fake("opencode", "exit 1");
+    const key = join(home, "keys/opencode.key");
+    const without = run("worker-setup.sh", ["me/one"], "Ann\nann@example.invalid\ny\n");
+    expect(without.status).toBe(0);
+    expect(without.stdout).toContain("== 3 of 5: opencode\nnot set: BRT_OPENCODE_URL, BRT_OPENCODE_MODEL, BRT_OPENCODE_PRICES.");
+    const env = { BRT_OPENCODE_URL: "http://10.0.0.1/v1", BRT_OPENCODE_MODEL: "m", BRT_OPENCODE_PRICES: "free", BRT_OPENCODE_KEY_FILE: key };
+    const later = run("worker-setup.sh", ["me/one"], "\n", env);
+    expect(later.status).toBe(1);
+    expect(later.stdout).toMatch(/Still missing:\n {2}key of opencode\n/);
+    const stored = run("worker-setup.sh", ["me/one"], "secret-key\n", env);
+    expect(stored.status).toBe(0);
+    expect(readFileSync(key, "utf8")).toBe("secret-key\n");
+    expect(statSync(key).mode & 0o777).toBe(0o600);
+    const again = run("worker-setup.sh", ["me/one"], "", env);
+    expect(again.stdout).toContain("its key is there");
+    expect(said(stored) + said(again)).not.toContain("secret-key");
   });
 
   it("has no step for an agent that the worker does not have", () => {

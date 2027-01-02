@@ -56,7 +56,7 @@ The setup step asks for:
 
 1. the name and e-mail of git, for the commits of a delivery;
 2. the Claude Code login. It prints a link; open it in a browser and paste the code back. When a login is there already, the step says where it found it. It makes no request with it, so a login that is not valid shows at the first run. **You are responsible for the login you use:** [read this first](#which-claude-login-you-may-use);
-3. the Grok Build login, only when you [added this agent](coding-agents.md) to the worker. You can answer no;
+3. the Grok Build login and the key of opencode, each only when you [added this agent](coding-agents.md) to the worker. You can answer no;
 4. the GitHub login, with `gh auth login`. You can answer no: prompt runs and [typed tasks](typed-task.md) work without it. The Fleet page then lists the tracker as "not set up", which is no problem, the New run page starts with **Type the task**, and only a run with an issue number warns. To limit what the worker can reach, see [A fine-grained token](#a-fine-grained-token);
 5. the repos: `owner/name` for GitHub, or [an address or a folder](#a-repo-that-is-not-on-github). It clones them into the volume of the worker and installs the [workspace kit](https://github.com/dcbert/prime-directive-workflow) there, which ticket runs need. For each new repo it then [proposes gates](gates-from-a-template.md#let-the-worker-propose-them), tries them and asks which ones to keep.
 
@@ -163,7 +163,7 @@ Measured on amd64. The image is built on your machine: BRT offers none to downlo
 
 ## Other coding agents
 
-The worker has Claude. `BRT_AGENTS="claude grok"` in `.env` adds Grok Build, which is experimental and does typed tasks only: [Other coding agents](coding-agents.md).
+The worker has Claude. `BRT_AGENTS="claude grok"` in `.env` adds Grok Build, and `opencode` in the list adds opencode. Both are experimental and do typed tasks only: [Other coding agents](coding-agents.md).
 
 ## How the worker is enrolled
 

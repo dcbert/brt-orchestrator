@@ -204,6 +204,8 @@ export type Facts = {
   // know what an earlier turn cost.
   other_agents: Set<string>;
   blocked_sessions: Set<string>;
+  // Sessions with a model that costs nothing: no unknown cost is assumed for them.
+  free_sessions: Set<string>;
   review_session: string | null;
   live: Set<string>;
   // The implement and review sessions that ended by themselves since the last stage.started.
@@ -462,6 +464,7 @@ export const emptyFacts = (): Facts => ({
   unsound_sessions: new Set(),
   other_agents: new Set(),
   blocked_sessions: new Set(),
+  free_sessions: new Set(),
   review_session: null,
   live: new Set(),
   lost_sessions: new Map(),
@@ -611,6 +614,8 @@ export function foldFacts(facts: Facts, envelope: EventEnvelope): void {
       }
       facts.live.add(sid);
       if ((event.agent ?? DEFAULT_AGENT) !== DEFAULT_AGENT) facts.other_agents.add(sid);
+      if (event.free_model === true) facts.free_sessions.add(sid);
+      else facts.free_sessions.delete(sid);
       facts.failed_start = undefined;
       facts.session_others.set(sid, sumUsage([...facts.usage].flatMap(([other, usage]) => (other === sid ? [] : [usage])))?.cost_usd_estimate ?? 0);
       // A change is refused while a session.start may be on its way, so this is the limit the start carried.

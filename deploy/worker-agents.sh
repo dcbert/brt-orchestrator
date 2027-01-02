@@ -5,7 +5,7 @@
 # version and a sha256 for each processor, so nothing newer comes in without a change here.
 set -euo pipefail
 
-known="claude grok"
+known="claude grok opencode"
 
 fail() {
   echo "BRT_AGENTS: $*" >&2
@@ -36,4 +36,18 @@ grok() {
   install -m 755 "$dl/grok" "$folder/grok"
 }
 
+opencode() {
+  local version=2.7.0 cpu sum
+  case "$(uname -m)" in
+    x86_64) cpu=x64 sum=da3079ad0a80fa2c4c751ac5a14e1d6f7877f2529cbc417a039fe563e7171c60 ;;
+    aarch64 | arm64) cpu=arm64 sum=15ed34ebf68256a86b808ccbd99d32e9ab654186487c06d8199acb662edb498a ;;
+    *) fail "there is no opencode for $(uname -m)" ;;
+  esac
+  sh "${BASH_SOURCE[0]%/*}/download.sh" "$sum" "$dl/opencode.tar.gz" \
+    "https://github.com/anomalyco/opencode/releases/download/v$version/opencode-linux-$cpu.tar.gz"
+  tar -xzf "$dl/opencode.tar.gz" -C "$dl" opencode
+  install -m 755 "$dl/opencode" "$folder/opencode"
+}
+
 if [[ " ${names[*]} " == *" grok "* ]]; then grok; fi
+if [[ " ${names[*]} " == *" opencode "* ]]; then opencode; fi

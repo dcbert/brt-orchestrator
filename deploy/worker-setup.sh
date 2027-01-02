@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The guided step of a worker in a container: git identity, the logins of Claude Code, Grok Build when the
-# worker has it, and GitHub, and the repos.
+# The guided step of a worker in a container: git identity, the logins of Claude Code, Grok Build and opencode when the
+# worker has them, and GitHub, and the repos.
 # Everything stays in the home volume of the worker. Nothing is sent to the orchestrator. Safe to run again.
 #   docker compose run --rm --no-deps worker setup [owner/name | https address | folder ...] [sample]
 set -euo pipefail
@@ -40,7 +40,9 @@ terminal || echo "No terminal here: no login is started for Claude Code, and a q
 grok="$(command -v grok || true)"
 step=0
 steps=4
-[[ -z "$grok" ]] || steps=5
+[[ -z "$grok" ]] || steps=$((steps + 1))
+opencode="$(command -v opencode || true)"
+[[ -z "$opencode" ]] || steps=$((steps + 1))
 next() { say "$((step += 1)) of $steps: $*"; }
 
 next "git identity, for the commits of a delivery"
@@ -95,6 +97,35 @@ if [[ -n "$grok" ]]; then
     grok_logged_in || missing+=("Grok Build login")
   else
     echo "skipped. Run this step again to log in later."
+  fi
+fi
+
+if [[ -n "$opencode" ]]; then
+  next "opencode"
+  unset_names=""
+  for name in BRT_OPENCODE_URL BRT_OPENCODE_MODEL BRT_OPENCODE_PRICES; do
+    [[ -n "${!name:-}" ]] || unset_names="${unset_names:+$unset_names, }$name"
+  done
+  key_file="${BRT_OPENCODE_KEY_FILE:-}"
+  if [[ -n "$unset_names" ]]; then
+    echo "not set: $unset_names. Only runs with the agent opencode need them: docs/guides/coding-agents.md"
+  elif [[ -z "$key_file" ]]; then
+    echo "its model is set, without a key (BRT_OPENCODE_KEY_FILE)."
+  elif [[ -s "$key_file" ]]; then
+    echo "its model is set, and its key is there."
+  else
+    key=""
+    if terminal; then
+      read -r -s -p "The key of its model service, which is stored in $key_file (empty: later): " key || true
+      echo
+    fi
+    if [[ -n "$key" ]]; then
+      mkdir -p "${key_file%/*}"
+      (umask 077 && rm -f -- "$key_file" && printf '%s\n' "$key" >"$key_file")
+      echo "stored."
+    else
+      missing+=("key of opencode")
+    fi
   fi
 fi
 

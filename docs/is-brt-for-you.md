@@ -9,7 +9,7 @@ BRT Orchestrator (short: BRT) makes this work smaller. It does not remove it. Yo
 **It is not for you, today, if** you:
 
 - have no tests;
-- need models other than Claude ([Grok Build](guides/coding-agents.md) is an experiment, for typed tasks only), or a worker that runs directly on macOS or Windows, without Docker;
+- need models other than Claude ([Grok Build and opencode](guides/coding-agents.md) are an experiment, for typed tasks only), or a worker that runs directly on macOS or Windows, without Docker;
 - need roles, company sign-in or a hosted service;
 - need tickets or merge requests on GitLab. They are not ready: they were never tried on a real GitLab. A [typed task](guides/typed-task.md) works on a repo from GitLab, another git host or a folder of your computer: you take the change home as a file. Jira tickets work with code on GitHub, tested on Jira Cloud.
 

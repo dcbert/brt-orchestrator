@@ -265,6 +265,7 @@ try {
     home: env.HOME ?? homedir(),
     state_dir: config.state_dir,
     env_file: envFile,
+    secret_files: env.BRT_OPENCODE_KEY_FILE ? [env.BRT_OPENCODE_KEY_FILE] : [],
     hidden_dirs: [env.XDG_RUNTIME_DIR ?? "", homedir()],
     database: serverDatabase(env),
     workspace_dirs: [kitRoot ?? "", ...repos.values()],

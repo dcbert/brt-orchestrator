@@ -14,6 +14,8 @@ export function AgentField({ choice, chosen, onChange, onTypeTask, disabled }: {
   const { agent, refused, passed, waits } = choice;
   const other = refused === null && agent !== DEFAULT_AGENT;
   const off = choice.options.flatMap((o) => (o.off === null || o.off === refused || o.off === passed || (other && o.name === agent) ? [] : [o.off]));
+  // The button stands once, after the last agent that it is for.
+  const lastTyped = off.findLast((reason) => !reason.endsWith("."));
   const typed = onTypeTask !== undefined && (
     <Button type="button" variant="link" className="h-auto p-0 align-baseline text-body" onClick={onTypeTask} disabled={disabled}>
       Type the task
@@ -55,7 +57,7 @@ export function AgentField({ choice, chosen, onChange, onTypeTask, disabled }: {
         {other && waits !== null && <MarkedLine className="mt-1.5">{waits}</MarkedLine>}
         {off.map((reason) => (
           <FieldHint key={reason}>
-            {ended(reason)} {reason.endsWith(".") ? null : typed}
+            {ended(reason)} {reason === lastTyped ? typed : null}
           </FieldHint>
         ))}
       </div>

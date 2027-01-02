@@ -1,12 +1,13 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { chmodSync, rmSync } from "node:fs";
-import { createServer, request as httpRequest, type ClientRequest, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
-import { Agent, request as httpsRequest } from "node:https";
+import { createServer, type ClientRequest, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { AgentLogin, StoredLogin } from "./agent-login.ts";
 import type { ModelUse } from "./agent-process.ts";
+import { MAX_CHAT_BYTES, chatBody, chatReader, type ChatRules } from "./chat-completions.ts";
+import { PublicHttpError, requestTo, type ModelTarget } from "./opencode.ts";
 
 /**
  * The login proxy of one session. The program in the sandbox has a login that BRT made up; the proxy takes only requests
@@ -17,14 +18,19 @@ export interface ModelProxyOptions {
   socket: string;
   // The made-up token of this session.
   token: string;
+  // The value of the Host header, and the host itself when there is no target.
   host: string;
+  // Default: port 443 of the host, with TLS.
+  target?: ModelTarget;
   // "GET /v1/models": nothing else is passed on.
   allow: readonly string[];
   headers: ModelHeaders;
   // Which of `allow` asks the model, and how many of them one launch of the agent gets.
   model: { request: string; max: number };
-  // A path to GET that shows whether the host accepts a login, and costs nothing.
-  probe: string;
+  // A path to GET that shows whether the host accepts a login, and costs nothing. Absent: each 401 counts as the end of it.
+  probe?: string;
+  // The model is asked with the chat completions of OpenAI, and the cost is computed here. Absent: as Grok Build asks it.
+  chat?: ChatRules;
   login: AgentLogin;
   // Once the answers of the host cost this much, no more requests to the model are passed on.
   max_cost_usd?: number;
@@ -46,6 +52,8 @@ export interface ModelHeaders {
   fixed: Readonly<Record<string, string>>;
   // The id of the account, put in where the request has the header.
   user: readonly string[];
+  // Left out without a note in the log.
+  known?: readonly string[];
 }
 
 export interface ModelProxy {
@@ -79,9 +87,10 @@ const MAX_HEADER_BYTES = 32 * 1024;
 const IDLE_MS = 600_000;
 const REQUEST_MS = 120_000;
 const MAX_TOLD = 20;
-
-// Not the global agent: with NODE_USE_ENV_PROXY that one sends the request, with the key, to a proxy.
-const DIRECT = new Agent({ keepAlive: true, scheduling: "lifo", timeout: 30_000 });
+const MAX_ERROR_BYTES = 64 * 1024;
+const ERROR_MS = 10_000;
+// opencode asks a host that is down again and again, without an end.
+const MAX_FAILED = 5;
 
 const HOP = ["connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"];
 const DROP_RESPONSE = new Set([...HOP, "set-cookie", "set-cookie2", "www-authenticate", "authorization", "location", "alt-svc", "clear-site-data"]);
@@ -104,7 +113,7 @@ function requestHeaders(req: IncomingMessage, options: ModelProxyOptions, login:
 }
 
 // identity: the usage is read from the answer.
-const loginHeaders = (options: ModelProxyOptions, login: StoredLogin): OutgoingHttpHeaders => ({ ...options.headers.fixed, "accept-encoding": "identity", host: options.host, authorization: `Bearer ${login.key}` });
+const loginHeaders = (options: ModelProxyOptions, login: StoredLogin): OutgoingHttpHeaders => ({ ...options.headers.fixed, "accept-encoding": "identity", host: options.host, ...(login.key === "" ? {} : { authorization: `Bearer ${login.key}` }) });
 
 const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
 const fields = (value: unknown): Record<string, unknown> => (typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {});
@@ -113,13 +122,24 @@ const TICKS_PER_USD = 1e10;
 
 // Adds the usage that an answer of the model tells: in its last event, or in the one object of an answer without events.
 // Counted only with its cost.
-function countUsage(answer: IncomingMessage, use: ModelUse, told: (usd: number) => void): void {
+function countUsage(answer: IncomingMessage, use: ModelUse, told: (usd: number) => void, chat?: ChatRules): void {
   const decoder = new StringDecoder("utf8");
   let line = "";
   let skipping = false;
   let done = false;
+  const reader =
+    chat &&
+    chatReader(chat.prices, ({ input, cached, output, usd }) => {
+      told(usd);
+      if (chat.prices !== "free") use.counted += 1;
+      use.input_tokens += input;
+      use.cached_tokens = (use.cached_tokens ?? 0) + cached;
+      use.output_tokens += output;
+      use.cost_usd += usd;
+    });
   const look = (text: string) => {
     const json = text.startsWith("data:") ? text.slice(5) : text;
+    if (reader) return reader.event(json);
     if (done || !json.includes('"usage"')) return;
     try {
       const event = fields(JSON.parse(json));
@@ -153,12 +173,43 @@ function countUsage(answer: IncomingMessage, use: ModelUse, told: (usd: number) 
       } else line += part;
     }
   });
-  answer.once("end", () => look(line));
+  answer.once("end", () => {
+    look(line);
+    reader?.end();
+  });
 }
 
 function responseHeaders(answer: IncomingMessage, key: string): OutgoingHttpHeaders {
   const skip = named(answer.headers);
-  return Object.fromEntries(Object.entries(answer.headers).filter(([name, value]) => value !== undefined && !DROP_RESPONSE.has(name) && !skip.has(name) && !String(value).includes(key)));
+  return Object.fromEntries(Object.entries(answer.headers).filter(([name, value]) => value !== undefined && !DROP_RESPONSE.has(name) && !skip.has(name) && (key === "" || !String(value).includes(key))));
+}
+
+// An answer that is an error, whole or its first part, without the key: a host can repeat the headers of a request in it.
+function errorText(answer: IncomingMessage, key: string): Promise<Buffer> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const done = (cut: boolean) => {
+      clearTimeout(timer);
+      if ((answer.headers["content-encoding"] ?? "identity") !== "identity") return resolve(Buffer.alloc(0));
+      let text = Buffer.concat(chunks).toString("latin1");
+      if (key !== "") {
+        for (const form of new Set([key, JSON.stringify(key).slice(1, -1)])) text = text.replaceAll(form, "[the key]");
+        // The first half of the key can be at the cut.
+        if (cut) text = text.slice(0, Math.max(0, text.length - 2 * key.length));
+      }
+      resolve(Buffer.from(text, "latin1"));
+    };
+    const timer = setTimeout(() => answer.destroy(), ERROR_MS);
+    answer.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+      if ((size += chunk.length) > MAX_ERROR_BYTES) answer.destroy();
+    });
+    answer.once("end", () => done(false));
+    answer.once("close", () => done(true));
+    // An answer of the model is paused.
+    answer.resume();
+  });
 }
 
 type Refused = { status: 413 | 503; message: string };
@@ -196,7 +247,11 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
   const maxOpen = options.max_open ?? MAX_OPEN;
   const idleMs = options.idle_ms ?? IDLE_MS;
   const told = new Set<string>();
-  const use: ModelUse = { requests: 0, counted: 0, open: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0, dearest_usd: 0 };
+  const use: ModelUse = { requests: 0, counted: 0, open: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0, dearest_usd: 0, ...(options.chat ? { computed: true as const } : {}) };
+  const free = options.chat?.prices === "free";
+  const target = options.plain_target ? { ...options.plain_target, tls: false } : (options.target ?? { host: options.host, port: 443, tls: true });
+  // One after the other, without a good answer between them.
+  let failed = 0;
   const maxHeld = options.max_held_bytes ?? MAX_HELD_BYTES;
   let held = 0;
   let open = 0;
@@ -224,7 +279,7 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
 
   const dropped = (req: IncomingMessage) => {
     for (const name of Object.keys(req.headers)) {
-      if (KNOWN.has(name) || options.headers.pass.includes(name) || options.headers.user.includes(name) || options.headers.fixed[name] !== undefined) continue;
+      if (KNOWN.has(name) || options.headers.pass.includes(name) || options.headers.user.includes(name) || options.headers.fixed[name] !== undefined || options.headers.known?.includes(name)) continue;
       tellHeader(name);
     }
     const encoding = req.headers["content-encoding"];
@@ -249,14 +304,10 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
     options.log?.(`the login proxy refused ${what}, which is not on its list`);
   };
 
-  const connect = (method: string | undefined, path: string, headers: OutgoingHttpHeaders): ClientRequest => {
-    const common = { method, path, headers, setHost: false };
-    const target = options.plain_target;
-    return target ? httpRequest({ ...common, host: target.host, port: target.port }) : httpsRequest({ ...common, agent: DIRECT, host: options.host, port: 443, servername: options.host });
-  };
+  const connect = (method: string | undefined, path: string, headers: OutgoingHttpHeaders): ClientRequest => requestTo(target, { method, path, headers, setHost: false });
 
   // The host works on a request to the model, and takes money for it, also when the client is gone. So its answer is read
-  // to the end.
+  // to the end. A model that costs nothing is a local one, which is free again when its request ends.
   const ask = (req: IncomingMessage, res: ServerResponse, path: string, body: readonly Buffer[], login: StoredLogin, model: boolean): Promise<IncomingMessage> =>
     new Promise((resolve, reject) => {
       if (res.destroyed) return reject(new Error("the client went away"));
@@ -266,15 +317,19 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
       if (model) {
         coming.add(upstream);
         use.requests += 1;
-      } else res.once("close", gone);
+        if (free) use.counted += 1;
+      }
+      if (!model || free) res.once("close", gone);
       upstream.once("close", () => {
         res.off("close", gone);
         reject(new Error("closed without an answer"));
         if (!model) return;
         coming.delete(upstream);
         const refused = status === null ? !upstream.writableFinished : status >= 300;
-        if (refused) use.requests -= 1;
-        else if (!costTold.has(upstream)) untold += 1;
+        if (refused) {
+          use.requests -= 1;
+          if (free) use.counted -= 1;
+        } else if (!free && !costTold.has(upstream)) untold += 1;
         if (closed && coming.size === 0) allAnswered();
       });
       upstream.setTimeout(idleMs, () => upstream.destroy(new Error("timed out")));
@@ -285,7 +340,7 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
         if (model && status >= 200 && status < 300) countUsage(answer, use, (usd) => {
           costTold.add(upstream);
           use.dearest_usd = Math.max(use.dearest_usd, usd);
-        });
+        }, options.chat);
         resolve(answer);
       });
       upstream.on("error", reject);
@@ -302,11 +357,13 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
   // but a 401 speaks for the login, and no answer for nothing.
   const probes = new Map<string, { at: number; refused: Promise<boolean | null> }>();
   const loginRefused = (login: StoredLogin): Promise<boolean | null> => {
+    const { probe } = options;
+    if (probe === undefined) return Promise.resolve(true);
     const id = digest(login.key).toString("hex");
     const last = probes.get(id);
     if (last && performance.now() - last.at < PROBE_KEPT_MS) return last.refused;
     const refused = new Promise<boolean | null>((resolve) => {
-      const upstream = connect("GET", options.probe, { accept: "*/*", ...loginHeaders(options, login) });
+      const upstream = connect("GET", probe, { accept: "*/*", ...loginHeaders(options, login) });
       upstream.setTimeout(PROBE_MS, () => upstream.destroy());
       upstream.once("response", (answer) => {
         answer.destroy();
@@ -348,14 +405,16 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
     res.once("close", () => (open -= 1));
     let mine = 0;
     try {
-      const body = await readBody(req, options.max_body_bytes ?? MAX_BODY_BYTES, (bytes) => {
+      const body = await readBody(req, options.max_body_bytes ?? (options.chat ? MAX_CHAT_BYTES : MAX_BODY_BYTES), (bytes) => {
         if (held + bytes > maxHeld) return false;
         held += bytes;
         mine += bytes;
         return true;
       });
       if (!Array.isArray(body)) return say(res, body.status, body.message);
-      await forward(req, res, path, body, model);
+      const sent = model && options.chat ? chatBody(body, options.chat) : body;
+      if (typeof sent === "string") return say(res, 400, sent);
+      await forward(req, res, path, Buffer.isBuffer(sent) ? [sent] : sent, model);
     } finally {
       held -= mine;
     }
@@ -365,8 +424,19 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
     let now = await options.login.current();
     for (let round = 0; "login" in now; round += 1) {
       const { login } = now;
-      const answer = await ask(req, res, path, body, login, model);
+      const answer = await ask(req, res, path, body, login, model).catch((err: unknown) => {
+        if (err instanceof PublicHttpError) return err.message;
+        if (options.chat && !res.destroyed && ++failed >= MAX_FAILED) return null;
+        throw err;
+      });
+      if (answer === null) return say(res, 400, `BRT: no connection to the host of the model, ${failed} times in a row`);
+      if (typeof answer === "string") return say(res, 400, `BRT: ${answer}`);
       const status = answer.statusCode ?? 502;
+      if (status < 500) failed = 0;
+      else if (options.chat && ++failed >= MAX_FAILED) {
+        answer.destroy();
+        return say(res, 400, `BRT: the host of the model answered with an error ${failed} times in a row, the last one is ${status}`);
+      }
       if (status === 401) {
         answer.destroy();
         const refused = await loginRefused(login);
@@ -387,6 +457,15 @@ export function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy>
         return say(res, 502, `BRT: the host answered ${status}, which the login proxy does not pass on`);
       }
       if (status < 300) problem = null;
+      if (status >= 400) {
+        answer.on("error", () => undefined);
+        const text = await errorText(answer, login.key);
+        const headers = { ...responseHeaders(answer, login.key), "content-length": text.length };
+        delete headers["content-encoding"];
+        if (res.destroyed) return;
+        res.writeHead(status, headers);
+        return void res.end(text);
+      }
       answer.on("error", () => res.destroy());
       if (model) {
         res.once("close", () => {

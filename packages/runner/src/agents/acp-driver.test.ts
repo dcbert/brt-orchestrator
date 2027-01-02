@@ -68,6 +68,7 @@ describe("a session", () => {
     const ended = await run.turn(1);
     expect(run.events.map((event) => event.type)).toEqual(["session.started", "message.assistant", "tool.started", "tool.finished", "message.assistant", "usage.updated", "turn.ended"]);
     expect(run.of("session.started")[0]).toMatchObject({ agent: "grok", agent_version: "9.9", model: "fake-1", cwd: dir, permission_mode: "always-approve" });
+    expect(run.of("session.started")[0]).not.toHaveProperty("free_model");
     expect(run.mapper.session_id).toBe(`fake-session-1~${fake.launched[0]?.home}`);
     expect(run.of("message.assistant").map((event) => event.text)).toEqual(["I look first.", text]);
     expect(run.of("tool.started")[0]).toEqual({ type: "tool.started", tool_use_id: "t1", name: "run_terminal_command", input: { command: "ls" } });
@@ -621,6 +622,25 @@ describe("limits", () => {
   it("cancels a turn that wants more model calls than max_turns", async () => {
     const run = start(steps(["answer", { input: 5, output: 1 }], ["tool", { id: "t1", open: true }], ["wait"]), { limits: { max_turns: 1 } });
     expect(await run.turn(1)).toMatchObject({ outcome: "max_turns" });
+  });
+
+  it("counts the requests that the login proxy saw for an agent that reports no model calls, and shows the model without the name of its service", async () => {
+    const fake = fakeLaunch(dir, () => ({ FAKE_ACP: JSON.stringify({ model: "worker/m1", models: ["worker/m1"] }) }));
+    const use = { requests: 2, counted: 2, open: 0, input_tokens: 1, output_tokens: 1, cost_usd: 0, dearest_usd: 0, computed: true as const };
+    const launch: LaunchAgent = async (...args) => ({ ...(await fake.launch(...args)), model_use: () => use, free_model: true });
+    const driver = createAcpDriver(launch, { name: "opencode", args: () => [], env: () => ({}), calls_from_proxy: true, model_prefix: "worker/" });
+    for (const [max_turns, outcome] of [[2, "max_turns"], [3, "success"]] as const) {
+      const mapper = new AcpMapper("opencode");
+      const session = driver.start({ cwd: dir, limits: { max_turns }, model: "m1", prompt: steps(["tool", { id: "t1", open: true }], max_turns === 2 ? ["wait"] : ["text", "done"]) });
+      const events: Event[] = [];
+      for await (const message of session.messages) {
+        events.push(...mapper.map(message).map(({ event }) => event));
+        if (events.some(({ type }) => type === "turn.ended")) break;
+      }
+      await session.stop();
+      expect(events.find(({ type }) => type === "session.started")).toMatchObject({ model: "m1", free_model: true });
+      expect(events.find(({ type }) => type === "turn.ended")).toMatchObject({ outcome });
+    }
   });
 });
 

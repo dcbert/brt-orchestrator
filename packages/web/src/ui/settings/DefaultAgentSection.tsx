@@ -30,7 +30,7 @@ export function DefaultAgentSection({ value, machines, disabled, onChange }: { v
           {refusal === null
             ? "Every run without a choice of its own follows it, also a run from a schedule, the API or MCP."
             : `Typed tasks without a choice of their own follow it, also from the API. ${refusal}: every other run uses ${AGENT_TITLES[DEFAULT_AGENT]}, also a run from a schedule.`}
-          {EXPERIMENTAL_AGENTS.includes(agent) && ` ${AGENT_TITLES[agent]} is experimental, and a cost limit is checked only after each of its turns.`}
+          {EXPERIMENTAL_AGENTS.includes(agent) && ` ${AGENT_TITLES[agent]} is experimental.`}
         </p>
       </div>
     </Section>

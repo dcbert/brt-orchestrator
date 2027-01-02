@@ -1,6 +1,6 @@
 # Other coding agents
 
-Claude Code is the default agent and can do every kind of run. **Grok Build is experimental and can only do [typed tasks](run-pipeline.md#typed-task).** A run names its agent when it is made and keeps it: the build, the fixes and the review use the same one. A run without a name uses Claude.
+Claude Code is the default agent and can do every kind of run. **Grok Build and opencode are experimental and can only do [typed tasks](run-pipeline.md#typed-task).** A run names its agent when it is made and keeps it: the build, the fixes and the review use the same one. A run without a name uses Claude.
 
 The code is in [`packages/runner/src/agents/`](../../packages/runner/src/agents/). How Claude Code runs is in [Claude Code sessions](sessions.md).
 
@@ -14,6 +14,7 @@ BRT talks to such an agent with the [Agent Client Protocol](https://agentclientp
 | `agent-process.ts` | The contract between the driver and the sandbox |
 | `acp-connection.ts` | JSON-RPC. It ends the session after a line that it cannot read or handle, and after the exit of the program. A request that it does not know gets an error |
 | `acp-driver.ts` | The session: start, messages, interrupt, stop, limits. It has the same interface as the driver of Claude Code |
+| `opencode.ts`, `chat-completions.ts` | Only for opencode: the settings of the owner, its configuration, and the cost of an answer |
 | `acp-mapper.ts` | Turns the messages of the agent into the events of BRT |
 
 The server and the pages see the same events for every agent. `session.started` names the agent and its version.
@@ -47,6 +48,8 @@ sequenceDiagram
 
 Grok loads more instruction files from the top folder of the clone than Claude Code: also `Agents.md`, `Claude.md`, `AGENT.md`, `.grok/rules` and `.claude/rules`. A build that makes or changes one of them could steer its own review. So the runner treats them like `AGENTS.md` in a run with Grok: those of the repo are read-only, and a new one ends the run. The rules of Cursor (`.cursor`, `.cursorrules`) are switched off. Files in other folders are not loaded at the start.
 
+opencode loads no instruction file of the project by itself, because its project configuration is off. The runner names `AGENTS.md` of the top folder in its configuration, or `CLAUDE.md` when there is none. Both are guarded in every run. One thing cannot be switched off in opencode 2.7.0: when it reads a file, it also loads the `AGENTS.md` of that folder and of the folders above. So in a session that only reads, each such file below the top that is new or changed since the first start of the agent in the run is empty. A link that was there before is compared by where it leads and by the file there, and that file is empty when it changed; for a new or changed link the session does not start. The same for a new `.opencode`, `opencode.json` and `opencode.jsonc`, although opencode does not load them.
+
 When the sandbox hides something from a session, the log of the run says it, and the agent is asked to say it in its answer.
 
 ## What the runner does not trust
@@ -68,12 +71,14 @@ A message of the agent is cut at 100,000 characters, the limit of an event. A nu
 
 ## Cost and limits
 
-The agent reports the cost with the result of a turn, also of a cancelled one. BRT has no price table and does not guess: the cost of a turn is the higher number of the agent and of the login proxy, which reads the usage in the answers of the model. The proxy reads an answer to its end also when the agent is gone. A request that the host refused costs nothing. When an answer did not tell a cost that can be true (missing, negative, or zero), the cost is not fully known and the usage is marked `incomplete`, whatever the agent says. After the end of a turn the proxy passes no more requests to the model on. The proxy limits the requests of a turn too, see [Sandbox and policy](sandbox.md#agent-sandbox). During a turn there are only tokens.
+Grok Build reports the cost with the result of a turn, also of a cancelled one. BRT has no price table and does not guess: the cost of a turn is the higher number of the agent and of the login proxy, which reads the usage in the answers of the model. The proxy reads an answer to its end also when the agent is gone. A request that the host refused costs nothing. When an answer did not tell a cost that can be true (missing, negative, or zero), the cost is not fully known and the usage is marked `incomplete`, whatever the agent says. After the end of a turn the proxy passes no more requests to the model on. The proxy limits the requests of a turn too, see [Sandbox and policy](sandbox.md#agent-sandbox). During a turn there are only tokens.
+
+**opencode tells no cost**, and neither does the service that it asks. The owner of the worker gives the prices, and the proxy computes the cost of each answer from the tokens in it: new input, cached input and output with the thoughts. The rules of the table below are then the same. With `free` each answer costs nothing, with or without a number of tokens, and the proxy ends a request when the agent is gone. The event `session.started` then has `free_model`, so the server assumes no cost for a session that ended in the middle of a turn, such as after a restart of the worker.
 
 | Limit | What happens |
 |---|---|
 | `max_cost_usd` | The login proxy keeps it during the turn: when the answers so far cost what is left, it refuses the next call, and the turn ends with `budget_exceeded`. As with Claude, the last model call can go above the limit, and so can calls that run at the same time. An answer without a cost counts as much as the dearest one so far; after more than three of them the proxy refuses too. An answer that was still open when a person interrupted the turn is read to its end, for up to 10 minutes, and the session total is then corrected. Until then it counts as much as the dearest answer of the session, and the next message goes out at once with what is left. Without a dearest answer it counts $0.10, and at most half of what is left. The next message is not sent when more than three such answers are open, when this amount reaches the limit, or when an earlier answer ended without telling its cost |
-| `max_turns` | The runner counts the model calls of a turn and cancels the turn when the agent wants to go on after the last one. An agent that does not report its model calls has no such limit |
+| `max_turns` | The runner counts the model calls of a turn and cancels the turn when the agent wants to go on after the last one. For opencode, which does not report its model calls, it counts the requests that the login proxy saw |
 | `max_wall_ms` | As for Claude: the runner interrupts and stops the session |
 
 ## Differences from Claude
@@ -98,7 +103,7 @@ The whole agent runs in a sandbox and never sees the login of the worker; see [S
 
 1. Add its name and title to `packages/protocol/src/runs/agents.ts`. `agentRefusal` there decides which runs it can do.
 2. Add its profile to `profiles.ts`. The type check fails until it is there. Turn off what runs out of sight: updates, shared processes, subagents, its own memory, questions to a person.
-3. Give the sandbox its program and its login.
+3. Give the sandbox its program (`agent-check.ts`), its host and its login (`agent-sandbox.ts`).
 4. Name the instruction files that it loads by itself in `instructions` of the profile, and switch off those that it need not read.
 5. Record a real session: a tool call, an interrupt, and a resumed conversation. Remove accounts and ids, and add it to the fixtures of the test kit.
 6. Check the parts that ACP does not fix: where the cost is, whether cached tokens count as input, and what the agent does after a refused permission.

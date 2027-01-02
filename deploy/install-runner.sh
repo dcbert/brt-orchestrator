@@ -319,6 +319,8 @@ clones, its own Claude Code login, and a GitHub login limited to the repos it wo
    cannot change it. The login stays in /var/lib/brt/.grok:
    sudo /opt/brt-orchestrator/deploy/worker-agents.sh /usr/local/bin grok
    sudo -u brt -H env GROK_DISABLE_AUTOUPDATER=1 grok login --device-auth
+   Only for the agent opencode (experimental, the same page). It has no login: its model is in the env file of step 4:
+   sudo /opt/brt-orchestrator/deploy/worker-agents.sh /usr/local/bin opencode
 
 4. Its env file (mode 600), from deploy/runner.env.example; set BRT_WORKSPACE_ROOT to a workspace with clones
    that brt owns, for example /var/lib/brt/work:
@@ -401,6 +403,9 @@ if command -v grok >/dev/null; then
   # Optional, and only its file tells whether a login is there. Nothing of the file is shown.
   if grep -q '"' "$HOME/.grok/auth.json" 2>/dev/null; then echo "  ok      grok is installed and has a login"
   else warn "grok is installed and has no login: only runs with the agent Grok Build need it. Run 'grok login' as this user"; fi
+fi
+if command -v opencode >/dev/null; then
+  echo "  ok      opencode is installed: runs with it need the BRT_OPENCODE_ variables in the env file (docs/guides/coding-agents.md)"
 fi
 if command -v gh >/dev/null; then
   if gh auth status >/dev/null 2>&1; then echo "  ok      gh is logged in"

@@ -56,7 +56,7 @@ An image has everything of its base image, and each npm package has its licence 
 | [GitHub CLI](https://github.com/cli/cli) | MIT | worker |
 | [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-typescript) with Claude Code | **Not open source.** © Anthropic PBC, under [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance) | worker |
 
-Grok Build of xAI is not in this repository and not in a published image. It is in a worker image only when you build it with [`BRT_AGENTS`](docs/guides/coding-agents.md): the build then downloads it from xAI, under the terms of xAI.
+Grok Build of xAI is not in this repository and not in a published image. It is in a worker image only when you build it with [`BRT_AGENTS`](docs/guides/coding-agents.md): the build then downloads it from xAI, under the terms of xAI. The same for [opencode](https://github.com/anomalyco/opencode), which is under the MIT licence: the build downloads it from its releases on GitHub.
 
 `deploy/Dockerfile.runner` names the exact versions and sources of git, bubblewrap and the GitHub CLI.
 

@@ -268,6 +268,7 @@ it("PUT /api/settings keeps the default agent through a save and an older server
   expect(agents).toEqual([
     { id: "claude", name: "Claude", can_run: ["ticket", "task", "prompt"], machines_ready: 0 },
     { id: "grok", name: "Grok Build", default: true, experimental: true, can_run: ["task"], machines_ready: 0 },
+    { id: "opencode", name: "opencode", experimental: true, can_run: ["task"], machines_ready: 0 },
   ]);
   const start = (more: object) => callTool(url, token, "start_run", { kind: "ticket", repo: "solar", ticket_number: 1, ...more });
   expect(await start({ agent: "grok" })).toMatchObject({ isError: true, text: "Grok Build can only do typed tasks for now" });
@@ -309,6 +310,23 @@ it("counts the whole budget of an ended session that never said a cost", () => {
   h.emit(id, { type: "usage.updated", usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 } }, IMPL);
   h.emit(id, { type: "session.ended", outcome: "closed" }, IMPL);
   expect(unreported(5, deriveFacts(h.store.eventsAfter(id, 0).map((e) => e.envelope)))).toBe(5);
+});
+
+it.each([[true, 0], [undefined, 5]])("after the worker ended in the middle of a turn, a session with free_model %s may have spent $%i more", (free_model, unknown) => {
+  const h = setup();
+  const { id } = create(h, { agent: "grok", limits: { max_cost_usd: 5 } });
+  toGates(h, id);
+  gatesRound(h, id, 0);
+  h.take("session.start");
+  h.emit(id, { ...started("implement"), ...(free_model ? { free_model } : {}) } as Event, IMPL);
+  h.emit(id, { type: "message.user", text: "go", source: "orchestrator" }, IMPL);
+  h.emit(id, { type: "session.ended", outcome: "error", reason: "runner shut down" }, IMPL);
+  expect(h.store.getRun(id)?.state).toBe("needs_attention");
+  expect(unreported(5, deriveFacts(h.store.eventsAfter(id, 0).map((e) => e.envelope)))).toBe(unknown);
+  if (unknown > 0) return expect(() => h.orchestrator.sendMessage(id, "go on")).toThrow("is left of the cost limit");
+  h.orchestrator.sendMessage(id, "go on");
+  expect(h.store.getRun(id)?.state).toBe("running");
+  expect(starts(h).at(-1)).toMatchObject({ type: "session.start", stage: "implement", agent: "grok", limits: { max_cost_usd: 5 } });
 });
 
 describe("an agent that did not say what a turn cost", () => {

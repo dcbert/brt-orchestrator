@@ -11,7 +11,7 @@ import type { StartSessionOptions } from "@brt/testkit";
 import { startGateProxy } from "../sandbox/gate-net.ts";
 import { createGateSandbox, type ResolvedSandbox, type SandboxContext, type SandboxSettings } from "../sandbox/sandbox.ts";
 import { runShell } from "../gates/gates.ts";
-import { runProcesses } from "../session/run-processes.ts";
+import { runProcesses, withMountIn } from "../session/run-processes.ts";
 import { steps } from "../testing/acp-test-support.ts";
 import { sandboxMissing } from "../testing/sandbox-test-support.ts";
 import { removeTree } from "../workspace/workspace.ts";
@@ -98,12 +98,12 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
     const all: SandboxSettings = { mode: "auto", home_rw: [".cache"], home_ro: [".cargo"], gate_network: false, ...settings };
     return { context: ctx, gates: createGateSandbox(all, ctx), sessions: true, gate_network: all.gate_network, notes: [] };
   };
-  const start = async (over: Partial<StartSessionOptions> = {}, launcher: Partial<AgentLauncherOptions> = {}, name = "s1") => {
+  const start = async (over: Partial<StartSessionOptions> = {}, { profile: agent = profile, ...launcher }: Partial<AgentLauncherOptions> & { profile?: AgentProfile } = {}, name = "s1") => {
     const port = (upstream.address() as { port: number }).port;
     // Not the PATH of the developer, which can hold a real agent.
     const env = { PATH: "/usr/bin:/bin", BRT_RUNNER_TOKEN: "RUNNER-SECRET", XAI_API_KEY: "XAI-SECRET", HTTPS_PROXY: "http://u:PROXY-SECRET@proxy", GIT_CONFIG_VALUE_0: "GIT-SECRET", GH_CONFIG_DIR: "/x" };
     const launch = createAgentLauncher({ sandbox: sandboxOf(), env, home, state_dir: state, plain_target: { host: "127.0.0.1", port }, ...launcher });
-    const session = await launch(profile, { cwd: clone, run_dir: runDir, limits: {}, prompt: "", workspace: { root: clone, protected: [join(clone, "kit.md")] }, env: { BRT_RUN_ID: "r1", OTHER: "OTHER-SECRET" }, ...over }, name);
+    const session = await launch(agent, { cwd: clone, run_dir: runDir, limits: {}, prompt: "", workspace: { root: clone, protected: [join(clone, "kit.md")] }, env: { BRT_RUN_ID: "r1", OTHER: "OTHER-SECRET" }, ...over }, name);
     sessions.push(session);
     let errors = "";
     const exited = new Promise<number | null>((resolve) => session.child.once("exit", resolve));
@@ -201,16 +201,22 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
     await sh("trap '' TERM HUP; (setsid sleep 321 >/dev/null 2>&1 &) ; (setsid bash -c \"trap '' TERM; while :; do sleep 1; done\" >/dev/null 2>&1 &)");
     expect(runProcesses("none", runDir)?.length).toBeGreaterThan(2);
     await Promise.all([session.stop(), session.stop()]);
-    expect(runProcesses("none", runDir)).toEqual([]);
+    expect(left()).toEqual([]);
     expect(readdirSync(join(state, "net"))).toEqual([]);
   });
+
+  // Without the filter a bwrap of another test file counts too, while it starts or ends.
+  const left = () => {
+    const found = runProcesses("none", runDir);
+    return found && withMountIn(found, runDir);
+  };
 
   it("waits until nothing of the session can write, also when the program ends by itself", async () => {
     for (let i = 0; i < 4; i += 1) {
       const { sh, session } = await start();
       await sh(`for k in $(seq 20); do (setsid ${process.execPath} -e 'const fs=require("fs"); for(;;) fs.appendFileSync("${clone}/w'$k'","x")' >/dev/null 2>&1 &); done; sleep 1`);
       await session.stop();
-      expect(runProcesses("none", runDir)).toEqual([]);
+      expect(left()).toEqual([]);
       const size = () => readdirSync(clone).filter((name) => name.startsWith("w")).reduce((sum, name) => sum + statSync(join(clone, name)).size, 0);
       const before = size();
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -233,7 +239,7 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
     await sh("true");
     await session.stop();
     expect(session.child.exitCode).toBe(0);
-    expect(runProcesses("none", runDir)).toEqual([]);
+    expect(left()).toEqual([]);
   });
 
   it("fails when a process of the sandbox is left, and kills it", async () => {
@@ -241,7 +247,7 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
     await sh("true");
     sessions.pop();
     await expect(session.stop()).rejects.toThrow(/processes of the agent did not end/);
-    await expect.poll(() => runProcesses("none", runDir), { timeout: 3_000 }).toEqual([]);
+    await expect.poll(left, { timeout: 3_000 }).toEqual([]);
     expect(readdirSync(join(state, "net"))).toEqual([]);
   });
 
@@ -339,6 +345,116 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
     expect(existsSync(join(home, ".cache", "pkg"))).toBe(false);
   });
 
+  describe("with opencode", () => {
+    const keyFile = () => join(home, ".config", "brt", "opencode.key");
+    const launcher = (over: NodeJS.ProcessEnv = {}): Partial<AgentLauncherOptions> & { profile: AgentProfile } => {
+      const key = keyFile();
+      mkdirSync(join(home, ".config", "brt"), { recursive: true });
+      writeFileSync(key, KEY);
+      chmodSync(key, 0o600);
+      const port = (upstream.address() as { port: number }).port;
+      const env = { PATH: "/usr/bin:/bin", BRT_OPENCODE_URL: `http://127.0.0.1:${port}/v1`, BRT_OPENCODE_MODEL: "m1", BRT_OPENCODE_PRICES: "free", BRT_OPENCODE_KEY_FILE: key, ...over };
+      return { profile: AGENT_PROFILES.opencode, env, plain_target: undefined as never, sandbox: sandboxOf({ secret_files: [key] }) };
+    };
+    const config = `${JSON.stringify(process.execPath)} -p 'const c = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT); [c.model, c.providers.worker.settings.baseURL, c.instructions].join(" ")'`;
+    const post = (model: string) => `curl -s -o /dev/null -w '%{http_code} ' -X POST -d '{"model":"${model}","messages":[]}' -H "Authorization: Bearer $(${JSON.stringify(process.execPath)} -p 'JSON.parse(process.env.OPENCODE_CONFIG_CONTENT).providers.worker.settings.apiKey')" http://127.0.0.1:18471/v1/chat/completions`;
+
+    beforeEach(() => {
+      mkdirSync(join(home, ".opencode", "bin"), { recursive: true });
+      writeFileSync(join(home, ".opencode", "bin", "opencode"), AGENT);
+      chmodSync(join(home, ".opencode", "bin", "opencode"), 0o755);
+    });
+
+    it("gives it a configuration with a made-up key, and the real one only to the service", async () => {
+      const { sh, session } = await start({}, launcher());
+      expect(await sh(config)).toBe(`worker/m1 http://127.0.0.1:18471/v1 ${join(clone, "AGENTS.md")}\n`);
+      expect(await sh("echo $OPENCODE_DISABLE_PROJECT_CONFIG; ls -A $HOME/.local/share/opencode/brt")).toBe("1\n.keep\n");
+      expect(await sh(`${post("m1")}; ${post("dear")}`)).toBe("200 400 ");
+      expect(seen.map(({ method, url, headers }) => [method, url, headers.authorization])).toEqual([["GET", "/v1/models", `Bearer ${KEY}`], ["POST", "/v1/chat/completions", `Bearer ${KEY}`]]);
+      expect(session.model_use?.()).toMatchObject({ requests: 1, counted: 1, cost_usd: 0 });
+      expect(session.free_model).toBe(true);
+      expect((await start({}, launcher({ BRT_OPENCODE_PRICES: "1,0.1,2" }))).session.free_model).toBeUndefined();
+      expect(await sh(`cat ${keyFile()}; env; cat /proc/[0-9]*/environ | tr '\\0' '\\n'`)).not.toContain("REAL-KEY");
+      const gate = await runShell({ cmd: `cat ${keyFile()}; echo end`, env: {}, cwd: clone, timeout_ms: 20_000, sandbox: { bin: "bwrap", args: sandboxOf({ secret_files: [keyFile()] }).gates?.args({ run_dir: runDir, clone, cwd: clone, network: false }) ?? [] } });
+      expect(gate.output_tail).not.toContain("REAL-KEY");
+    });
+
+    it("keeps its conversations, and hides from a later session that only reads what an earlier one could have planted", async () => {
+      mkdirSync(join(clone, "old"));
+      mkdirSync(join(clone, "kept"));
+      for (const dir of ["old", "kept"]) writeFileSync(join(clone, dir, "AGENTS.md"), "before\n");
+      const first = await start({}, launcher());
+      await first.sh("echo NOTE > $HOME/.local/share/opencode/brt/db; mkdir -p new .opencode/plugin; echo PLANTED | tee new/AGENTS.md old/AGENTS.md opencode.json .opencode/plugin/x.js $HOME/.local/share/opencode/auth.json");
+      await first.session.stop();
+      const again = await start({}, launcher());
+      expect(await again.sh("cat $HOME/.local/share/opencode/brt/db $HOME/.local/share/opencode/auth.json new/AGENTS.md")).toMatch(/^NOTE\nPLANTED\ncat: .*No such file/);
+      await again.session.stop();
+      const review = await start({ workspace: undefined }, launcher(), "s2");
+      expect(await review.sh("cat new/AGENTS.md old/AGENTS.md opencode.json; ls -A .opencode; cat kept/AGENTS.md AGENTS.md")).toBe("before\nbefore\n");
+      expect(review.session.notes).toEqual([expect.stringContaining("The folder repo/.opencode"), expect.stringContaining("The file repo/opencode.json"), expect.stringContaining("repo/new/AGENTS.md, repo/old/AGENTS.md. They are a part")]);
+      await review.session.stop();
+      rmSync(join(clone, "new", "AGENTS.md"));
+      symlinkSync("../a.txt", join(clone, "new", "AGENTS.md"));
+      await expect(start({ workspace: undefined }, launcher(), "s3")).rejects.toThrow("new/AGENTS.md in the clone as a link");
+    });
+
+    it("starts a session that only reads when the repo has links of its own, and hides a file behind one that changed", async () => {
+      for (const dir of ["same", "node_modules/p"]) mkdirSync(join(clone, dir), { recursive: true });
+      writeFileSync(join(clone, "rules.md"), "before\n");
+      symlinkSync("../AGENTS.md", join(clone, "same", "AGENTS.md"));
+      symlinkSync("../../rules.md", join(clone, "node_modules", "p", "AGENTS.md"));
+      symlinkSync("nowhere", join(clone, "node_modules", "AGENTS.md"));
+      await (await start({}, launcher())).session.stop();
+      const review = await start({ workspace: undefined }, launcher(), "s2");
+      expect(await review.sh("cat node_modules/p/AGENTS.md")).toBe("before\n");
+      expect(review.session.notes ?? []).toEqual([]);
+      await review.session.stop();
+      const writes = await start({}, launcher());
+      await writes.sh("echo PLANTED > rules.md; mkdir -p v/.git/d; echo PLANTED > v/.git/d/AGENTS.md; ln -s ../v/.git/d same/guide");
+      await writes.session.stop();
+      const after = await start({ workspace: undefined }, launcher(), "s3");
+      expect(await after.sh("cat node_modules/p/AGENTS.md rules.md same/guide/AGENTS.md")).toBe("");
+      expect(after.session.notes?.join()).toContain("repo/rules.md");
+      await after.session.stop();
+      rmSync(join(clone, "node_modules", "AGENTS.md"));
+      symlinkSync("../rules.md", join(clone, "node_modules", "AGENTS.md"));
+      await expect(start({ workspace: undefined }, launcher(), "s4")).rejects.toThrow("node_modules/AGENTS.md in the clone as a link");
+    });
+
+    it("does not read what a link leads to outside of the clone, also a file without an end", async () => {
+      for (const dir of ["old", "self", "new"]) mkdirSync(join(clone, dir));
+      symlinkSync("/proc/self/pagemap", join(clone, "old", "AGENTS.md"));
+      symlinkSync("AGENTS.md", join(clone, "self", "AGENTS.md"));
+      await (await start({}, launcher())).session.stop();
+      const review = await start({ workspace: undefined }, launcher(), "s2");
+      expect(review.session.notes ?? []).toEqual([]);
+      await review.session.stop();
+      symlinkSync("/proc/self/pagemap", join(clone, "new", "AGENTS.md"));
+      await expect(start({ workspace: undefined }, launcher(), "s3")).rejects.toThrow("new/AGENTS.md in the clone as a link");
+    });
+
+    it("compares a large instruction file without reading all of it", async () => {
+      mkdirSync(join(clone, "big"));
+      writeFileSync(join(clone, "big", "AGENTS.md"), "x".repeat(600 * 1024));
+      await (await start({}, launcher())).session.stop();
+      const review = await start({ workspace: undefined }, launcher(), "s2");
+      expect(review.session.notes ?? []).toEqual([]);
+      await review.session.stop();
+    });
+
+    it("keeps the settings of the repo read-only", async () => {
+      writeFileSync(join(clone, "opencode.json"), "{}");
+      const { sh } = await start({}, launcher());
+      expect(await sh("echo x > opencode.json")).toContain("Read-only file system");
+    });
+
+    it("does not start without its settings, its service, or with another model", async () => {
+      await expect(start({}, launcher({ BRT_OPENCODE_PRICES: "" }))).rejects.toThrow("set BRT_OPENCODE_PRICES");
+      await expect(start({}, launcher({ BRT_OPENCODE_URL: "http://127.0.0.1:1/v1" }))).rejects.toThrow("does not answer");
+      await expect(start({ model: "m2" }, launcher())).rejects.toThrow('no model "m2" on this worker. It has: m1');
+    });
+  });
+
   describe("with the driver of the protocol", () => {
     // The agent of the driver's tests as the program. At each start it first asks for the models with the login it finds.
     const ACP_AGENT = `#!${process.execPath}
@@ -377,7 +493,7 @@ fetch(process.env.GROK_CLI_CHAT_PROXY_BASE_URL + "/models", { headers: { authori
     it("writes a file in a turn, and goes on with the same conversation in a new process for the next", async () => {
       const one = run(steps(["write", join(clone, "one.txt")], ["text", "one"]));
       await expect.poll(() => one.turns().length, { timeout: 10_000 }).toBe(1);
-      expect(runProcesses("none", runDir)).toEqual([]);
+      expect(left()).toEqual([]);
       one.session.send(steps(["write", join(clone, "two.txt")], ["text", "two"]), "u2");
       await expect.poll(() => one.turns().length, { timeout: 10_000 }).toBe(2);
       expect(one.turns().map((turn) => [turn.outcome, turn.summary])).toEqual([["success", "one"], ["success", "two"]]);

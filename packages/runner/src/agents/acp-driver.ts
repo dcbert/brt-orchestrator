@@ -381,7 +381,12 @@ class AcpSession implements DriverSession {
   // ends when that does not help: another model has another price.
   private async chooseModel(link: Link, sessionId: string, opened: Fields): Promise<string | undefined> {
     const { model } = this.options;
-    const now = currentModel(opened);
+    const named = (answer: Fields): string | undefined => {
+      const { model_prefix: prefix = "" } = this.profile;
+      const name = currentModel(answer);
+      return name?.startsWith(prefix) ? name.slice(prefix.length) : name;
+    };
+    const now = named(opened);
     if (model === undefined || now === model) return now;
     const known = knownModels(opened);
     const has = known.length > 0 ? `. It has: ${known.join(", ")}` : "";
@@ -393,13 +398,13 @@ class AcpSession implements DriverSession {
       if (!(err instanceof AcpError)) throw err;
       throw new Error(`${this.title} did not take the model "${model}": ${err.message}${has}`, { cause: err });
     }
-    if (currentModel(changed) !== model) throw new Error(`${this.title} did not take the model "${model}"${has}`);
+    if (named(changed) !== model) throw new Error(`${this.title} did not take the model "${model}"${has}`);
     return model;
   }
 
   private announce(link: Link, id: string, model: string | undefined): void {
     this.announced = true;
-    this.messages.push({ type: ACP_SESSION, session_id: id, agent_version: link.version, model, cwd: this.options.cwd, permission_mode: "always-approve" });
+    this.messages.push({ type: ACP_SESSION, session_id: id, agent_version: link.version, model, cwd: this.options.cwd, permission_mode: "always-approve", free_model: link.process.free_model });
   }
 
   private async ask(link: Link, prompt: Prompt): Promise<Partial<AcpTurn>> {
@@ -439,6 +444,7 @@ class AcpSession implements DriverSession {
     this.counted(prompt, update.sessionUpdate, tool?.done === true);
     this.messages.push({ type: ACP_UPDATE, update });
     if (update.sessionUpdate === "response_completed") prompt.calls++;
+    if (this.profile.calls_from_proxy) prompt.calls = this.link?.process.model_use?.().requests ?? 0;
     const max = this.options.limits.max_turns;
     if (max !== undefined && update.sessionUpdate === "tool_call" && prompt.calls >= max) this.cut(prompt, "max_turns");
     if (tool === null) return;

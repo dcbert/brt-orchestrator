@@ -991,7 +991,7 @@ export function createRunner(options: RunnerOptions): Runner {
     const index = gitIndex ? ` ${GIT_INDEX_NOTE}` : "";
     const shell = readOnlyShellNote({ commands: commands.length > 0, git_index: gitIndex, clones: record.repos !== undefined });
     const agentNotes = (text: string): string => {
-      const notes = agentSandboxNote({ write: !command.read_only, network: networkOf(record.gates) });
+      const notes = agentSandboxNote({ agent, write: !command.read_only, network: networkOf(record.gates) });
       return command.read_only ? `${text}\n\n${notes}` : `${text}\n\n${notes} ${gatesNote(checks)}${commands.length > 0 ? ` The gate commands are: ${listed}.` : ""}`;
     };
     const claudeNotes = (text: string): string =>

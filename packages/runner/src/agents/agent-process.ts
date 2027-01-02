@@ -15,6 +15,10 @@ export interface AgentProfile {
   auth_method?: string;
   // The agent says the cost of each turn, so a cost of zero for a turn with work of the model is not believed.
   reports_cost?: true;
+  // The agent does not say when an answer of the model ends, so max_turns counts the requests that the login proxy saw.
+  calls_from_proxy?: true;
+  // What it puts before the name of a model.
+  model_prefix?: string;
   // Instruction files and folders that it loads from the root of the clone, besides those that are guarded for every agent.
   instructions?: readonly string[];
 }
@@ -28,6 +32,8 @@ export interface AgentProcess {
   // Set while the service refuses the login of the worker: a text for the person, who has to log in again. An agent may
   // show only a part of what the login proxy answered, so the driver puts this text on the turn that failed.
   login_problem?(): string | null;
+  // The model of this session costs nothing, whatever is known about its requests.
+  free_model?: true;
   // What this session does not see or cannot do, and the person and the agent have to know.
   notes?: string[];
   // Why the login proxy refused a request to the model because of limits.max_cost_usd, the amount that this launch may
@@ -57,6 +63,10 @@ export interface ModelUse {
   cost_usd: number;
   // The highest cost of one answer.
   dearest_usd: number;
+  // The proxy computes the cost itself, from prices that the owner of the worker gave. So a cost of zero is a cost.
+  computed?: true;
+  // A part of input_tokens.
+  cached_tokens?: number;
 }
 
 // Rejects with a text for the person when the agent cannot start: no program, no login, no sandbox.
