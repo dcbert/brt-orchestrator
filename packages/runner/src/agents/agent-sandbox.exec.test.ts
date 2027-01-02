@@ -372,6 +372,8 @@ describe.skipIf(skip !== "")("the sandbox of an agent with real bwrap", () => {
       expect(await sh(`${post("m1")}; ${post("dear")}`)).toBe("200 400 ");
       expect(seen.map(({ method, url, headers }) => [method, url, headers.authorization])).toEqual([["GET", "/v1/models", `Bearer ${KEY}`], ["POST", "/v1/chat/completions", `Bearer ${KEY}`]]);
       expect(session.model_use?.()).toMatchObject({ requests: 1, counted: 1, cost_usd: 0 });
+      expect(session.free_model).toBe(true);
+      expect((await start({}, launcher({ BRT_OPENCODE_PRICES: "1,0.1,2" }))).session.free_model).toBeUndefined();
       expect(await sh(`cat ${keyFile()}; env; cat /proc/[0-9]*/environ | tr '\\0' '\\n'`)).not.toContain("REAL-KEY");
       const gate = await runShell({ cmd: `cat ${keyFile()}; echo end`, env: {}, cwd: clone, timeout_ms: 20_000, sandbox: { bin: "bwrap", args: sandboxOf({ secret_files: [keyFile()] }).gates?.args({ run_dir: runDir, clone, cwd: clone, network: false }) ?? [] } });
       expect(gate.output_tail).not.toContain("REAL-KEY");

@@ -404,7 +404,7 @@ class AcpSession implements DriverSession {
 
   private announce(link: Link, id: string, model: string | undefined): void {
     this.announced = true;
-    this.messages.push({ type: ACP_SESSION, session_id: id, agent_version: link.version, model, cwd: this.options.cwd, permission_mode: "always-approve" });
+    this.messages.push({ type: ACP_SESSION, session_id: id, agent_version: link.version, model, cwd: this.options.cwd, permission_mode: "always-approve", free_model: link.process.free_model });
   }
 
   private async ask(link: Link, prompt: Prompt): Promise<Partial<AcpTurn>> {

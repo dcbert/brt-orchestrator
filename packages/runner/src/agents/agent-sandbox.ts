@@ -580,6 +580,7 @@ export function createAgentLauncher(options: AgentLauncherOptions): LaunchAgent 
         child,
         cwd,
         stop: () => (stopping ??= endSandbox(child, sessionDir, options.grace_ms ?? GRACE_MS).finally(release)),
+        ...(host.chat?.prices === "free" ? { free_model: true as const } : {}),
         login_problem: () => proxy.problem(),
         model_use: () => proxy.use(),
         answers_ended: () => proxy.answered,

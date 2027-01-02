@@ -27,7 +27,7 @@ The API and the feed wrap stored events as `{ cursor, envelope }`. The cursor is
 
 | Type | Meaning |
 |---|---|
-| `session.started` | A session started: model, folder, permission mode, Claude Code version, `agent` and `agent_version` when the coding agent is not Claude, and for ticket runs the stage it works for and whether it is read-only (review). |
+| `session.started` | A session started: model, folder, permission mode, Claude Code version, `agent` and `agent_version` when the coding agent is not Claude, `free_model` when its model costs nothing, and for ticket runs the stage it works for and whether it is read-only (review). |
 | `message.user` | A message to the session, from a human or from the orchestrator. In a ticket run the server replaces the content of each MEMORY DATA block by one fixed line before it stores the event; see [memory.md](memory.md#storage-and-delete). |
 | `message.assistant` | Text of the assistant. |
 | `tool.started` | A tool call with its name and input. |

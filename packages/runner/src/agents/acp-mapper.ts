@@ -181,6 +181,7 @@ export class AcpMapper implements EventMapper {
             model: str(message.model) ?? "unknown",
             cwd: str(message.cwd) ?? "",
             permission_mode: str(message.permission_mode) ?? "unknown",
+            ...(message.free_model === true ? { free_model: true } : {}),
           },
         ];
       }

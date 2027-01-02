@@ -32,6 +32,8 @@ export interface AgentProcess {
   // Set while the service refuses the login of the worker: a text for the person, who has to log in again. An agent may
   // show only a part of what the login proxy answered, so the driver puts this text on the turn that failed.
   login_problem?(): string | null;
+  // The model of this session costs nothing, whatever is known about its requests.
+  free_model?: true;
   // What this session does not see or cannot do, and the person and the agent have to know.
   notes?: string[];
   // Why the login proxy refused a request to the model because of limits.max_cost_usd, the amount that this launch may

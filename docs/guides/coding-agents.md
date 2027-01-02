@@ -98,7 +98,7 @@ docker compose run --rm --no-deps worker setup
 docker compose up -d
 ```
 
-Inside a container `127.0.0.1` is the container itself. Give the address of the machine in your network, and let the service listen there. The image gets larger: opencode adds about 0.3 GB, and with Grok Build too it has 2.02 GB in `docker image ls` (measured on amd64). In that image the check of the worker found opencode 2.7.0 ready; a whole run was tried only in a worker without Docker. An image for arm64 was not built.
+Inside a container `127.0.0.1` is the container itself. Give the address of the machine in your network, and let the service listen there. The image gets larger: opencode adds about 0.3 GB, and with Grok Build too it has 2.02 GB in `docker image ls` (measured on amd64). Whole runs were tried in such a container on amd64, with a local model and one small repo. An image for arm64 was not built.
 
 **In a worker without Docker**, put the variables in the env file of the worker, install the program and restart the worker:
 
